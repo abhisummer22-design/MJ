@@ -1,0 +1,16 @@
+{
+  "name": "mj-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MJ — Voice-First AI Operating Assistant for Windows 10/11",
+  "packageManager": "pnpm@11.14.0",
+  "scripts": {
+    "dev:desktop": "pnpm --filter @mj/desktop dev",
+    "build:desktop": "pnpm --filter @mj/desktop build",
+    "typecheck": "pnpm --recursive exec tsc --noEmit",
+    "tauri": "pnpm --filter @mj/desktop tauri"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.3"
+  }
+}

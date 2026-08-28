@@ -1,0 +1,10 @@
+[project]
+name = "mj"
+version = "0.1.0"
+description = "MJ — Voice-First AI Operating Assistant Monorepo"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["apps/mj-engine"]

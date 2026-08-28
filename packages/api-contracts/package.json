@@ -1,0 +1,17 @@
+{
+  "name": "@mj/api-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API route contracts, endpoints, and protocol specifications for MJ",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mj/shared-types": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.3"
+  }
+}
