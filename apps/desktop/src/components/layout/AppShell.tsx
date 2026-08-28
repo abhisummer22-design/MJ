@@ -1,0 +1,52 @@
+import React from "react";
+import type { ConnectionStatus, BackendStatusResponse } from "../../types/api";
+import { StatusIndicator } from "../common/StatusIndicator";
+import { ErrorBanner } from "../common/ErrorBanner";
+
+interface AppShellProps {
+  connectionStatus: ConnectionStatus;
+  backendInfo: BackendStatusResponse | null;
+  lastError: string | null;
+  onRefreshStatus: () => void;
+  onDismissError: () => void;
+  children: React.ReactNode;
+  footer: React.ReactNode;
+}
+
+export const AppShell: React.FC<AppShellProps> = ({
+  connectionStatus,
+  backendInfo,
+  lastError,
+  onRefreshStatus,
+  onDismissError,
+  children,
+  footer,
+}) => {
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="header-left">
+          <h1 className="app-title">MJ</h1>
+          <span className="app-badge">Assistant</span>
+        </div>
+        <div className="header-right">
+          <StatusIndicator
+            status={connectionStatus}
+            backendInfo={backendInfo}
+            onRefresh={onRefreshStatus}
+          />
+        </div>
+      </header>
+
+      <ErrorBanner
+        message={lastError}
+        onDismiss={onDismissError}
+        onRetry={onRefreshStatus}
+      />
+
+      <main className="app-content">{children}</main>
+
+      <footer className="app-footer">{footer}</footer>
+    </div>
+  );
+};
