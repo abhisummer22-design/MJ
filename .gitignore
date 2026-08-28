@@ -37,13 +37,14 @@ target/
 src-tauri/target/
 **/src-tauri/target/
 
-# Local databases
+# Local databases & storage
+data/
 *.db
-*.sqlite
-*.sqlite3
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
 
 # Logs
 logs/

@@ -21,6 +21,7 @@ from mj.api.routes.ws import router as ws_router
 from mj.core.config import Settings, get_settings
 from mj.core.errors import ErrorDetail, ErrorResponse, MJEngineException
 from mj.core.logging import get_logger, request_id_ctx, setup_logging
+from mj.persistence import close_database, init_database
 
 logger = get_logger("mj.engine")
 
@@ -72,12 +73,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Starting %s Engine (%s environment)", settings.APP_NAME, settings.APP_ENV)
     logger.info("Host: %s:%d | Log level: %s", settings.APP_HOST, settings.APP_PORT, settings.LOG_LEVEL)
     logger.info("AI Configured: %s", settings.is_ai_configured)
+    logger.info("Database: %s", settings.DATABASE_URL.split("@")[-1])  # Log safe DB location
     logger.info("========================================")
+
+    # 1. Initialize SQLite Database Schema
+    await init_database(settings)
 
     # Yield control to running application
     yield
 
-    # Clean shutdown
+    # Clean shutdown & DB disposal
+    await close_database()
     logger.info("Shutting down %s Engine... Cleanup complete.", settings.APP_NAME)
 
 

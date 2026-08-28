@@ -150,9 +150,7 @@ async def websocket_chat_endpoint(
 
                 try:
                     # 1. Send RESPONSE_START
-                    await websocket.send_json(
-                        WSResponseStartMessage(request_id=req_id).model_dump()
-                    )
+                    await websocket.send_json(WSResponseStartMessage(request_id=req_id).model_dump())
 
                     ai_req = AIRequest(
                         model=settings.AI_MODEL or "qwen3:14b",
@@ -164,14 +162,10 @@ async def websocket_chat_endpoint(
                     # 2. Stream chunks incrementally
                     async for chunk in provider.stream(ai_req):
                         if chunk:
-                            await websocket.send_json(
-                                WSTextDeltaMessage(request_id=req_id, content=chunk).model_dump()
-                            )
+                            await websocket.send_json(WSTextDeltaMessage(request_id=req_id, content=chunk).model_dump())
 
                     # 3. Send RESPONSE_COMPLETE
-                    await websocket.send_json(
-                        WSResponseCompleteMessage(request_id=req_id).model_dump()
-                    )
+                    await websocket.send_json(WSResponseCompleteMessage(request_id=req_id).model_dump())
 
                 except AIException as ai_err:
                     logger.warning("AI error during stream: %s", ai_err.message)

@@ -1,0 +1,107 @@
+"""Database engine and session management for MJ Engine persistence."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+import mj.persistence.models  # noqa: F401 Ensure all models are registered on Base.metadata
+from mj.core.config import Settings, get_settings
+from mj.core.logging import get_logger
+from mj.persistence.base import Base
+
+logger = get_logger("mj.persistence.database")
+
+
+class DatabaseManager:
+    """Manages SQLAlchemy AsyncEngine and session lifecycle."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+        self._ensure_directory(database_url)
+        self.engine: AsyncEngine = create_async_engine(
+            self.database_url,
+            echo=False,
+            future=True,
+        )
+        self.session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
+            bind=self.engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+        )
+
+    def _ensure_directory(self, db_url: str) -> None:
+        """Create parent directory for file-based SQLite databases if needed."""
+        if "sqlite" in db_url:
+            # Handle sqlite+aiosqlite:///./data/mj.db or relative/absolute path
+            clean_path = db_url.split(":///")[-1]
+            if clean_path and clean_path != ":memory:":
+                db_file = Path(clean_path).resolve()
+                db_file.parent.mkdir(parents=True, exist_ok=True)
+
+    async def init_db(self) -> None:
+        """Initialize database schema, creating tables if they do not exist."""
+        logger.info("Initializing persistence database schema...")
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("Database schema initialization completed.")
+
+    async def close(self) -> None:
+        """Dispose of database engine connections cleanly."""
+        logger.info("Disposing database connections...")
+        await self.engine.dispose()
+        logger.info("Database resources successfully disposed.")
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[AsyncSession]:
+        """Async context manager providing an isolated AsyncSession."""
+        async with self.session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+            finally:
+                await session.close()
+
+
+_db_manager_instance: DatabaseManager | None = None
+
+
+def get_db_manager(settings: Settings | None = None) -> DatabaseManager:
+    """Retrieve or create the global DatabaseManager singleton."""
+    global _db_manager_instance
+    if _db_manager_instance is None:
+        app_settings = settings or get_settings()
+        _db_manager_instance = DatabaseManager(database_url=app_settings.DATABASE_URL)
+    return _db_manager_instance
+
+
+async def init_database(settings: Settings | None = None) -> DatabaseManager:
+    """Initialize database engine and create tables."""
+    manager = get_db_manager(settings)
+    await manager.init_db()
+    return manager
+
+
+async def close_database() -> None:
+    """Close and dispose of database resources."""
+    global _db_manager_instance
+    if _db_manager_instance is not None:
+        await _db_manager_instance.close()
+        _db_manager_instance = None
+
+
+async def get_db_session() -> AsyncIterator[AsyncSession]:
+    """Dependency provider yielding an AsyncSession per request."""
+    manager = get_db_manager()
+    async with manager.session() as session:
+        yield session

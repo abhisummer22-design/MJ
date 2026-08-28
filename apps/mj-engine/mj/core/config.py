@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     APP_PORT: int = Field(default=8765, description="Port to bind the API server")
     LOG_LEVEL: str = Field(default="INFO", description="Application logging level")
 
+    # Database Settings (Async SQLite via SQLAlchemy)
+    DATABASE_URL: str = Field(
+        default="sqlite+aiosqlite:///./data/mj.db",
+        description="Async SQLAlchemy database connection string",
+    )
+
     # CORS Settings
     ALLOWED_ORIGINS: list[str] | str = Field(
         default=[
@@ -32,7 +38,7 @@ class Settings(BaseSettings):
         description="Allowed CORS origins",
     )
 
-    # AI Provider Settings (Placeholders for future phases)
+    # AI Provider Settings
     AI_BASE_URL: str | None = Field(default=None, description="Base URL for OpenAI-compatible endpoint")
     AI_API_KEY: str | None = Field(default=None, description="API key for AI endpoint")
     AI_MODEL: str | None = Field(default=None, description="Default model identifier")
