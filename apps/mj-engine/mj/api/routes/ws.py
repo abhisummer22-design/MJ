@@ -1,4 +1,4 @@
-"""Real-time WebSocket streaming route for MJ Assistant."""
+"""Real-time WebSocket streaming route with persistence for MJ Assistant."""
 
 import json
 import uuid
@@ -12,6 +12,7 @@ from mj.ai.base import AIProvider, AIRequest, ChatMessagePayload
 from mj.core.config import Settings, get_settings
 from mj.core.errors import AIException
 from mj.core.logging import get_logger
+from mj.persistence.database import get_db_manager
 
 logger = get_logger("mj.ws")
 
@@ -92,11 +93,12 @@ async def websocket_chat_endpoint(
     websocket: WebSocket,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> None:
-    """Accept WebSocket connections and stream LLM responses in real-time."""
+    """Accept WebSocket connections, stream LLM responses in real-time, and persist conversation history."""
     await websocket.accept()
     logger.info("WebSocket client connected to /ws")
 
     provider: AIProvider = get_ai_provider(settings)
+    db_manager = get_db_manager(settings)
     active_stream: bool = False
 
     try:
@@ -147,25 +149,77 @@ async def websocket_chat_endpoint(
 
                 active_stream = True
                 req_id = user_input.request_id
+                session_id = user_input.session_id or "default-session"
+                user_text = user_input.text.strip()
+
+                conv_id: str | None = None
+                raw_history = []
+
+                # ==========================================
+                # Transaction 1: Persist User Message & Fetch History
+                # ==========================================
+                try:
+                    async with db_manager.session() as db:
+                        from mj.persistence.service import PersistenceService
+
+                        service = PersistenceService(db)
+                        conv = await service.resolve_active_conversation(session_id=session_id)
+                        conv_id = conv.id
+
+                        await service.append_message(
+                            conversation_id=conv_id,
+                            role="user",
+                            content=user_text,
+                            id=f"usr-{req_id}",
+                        )
+                        raw_history = await service.get_conversation_history(conversation_id=conv_id, limit=10)
+                except Exception:
+                    logger.exception("Failed to persist user message in Transaction 1")
 
                 try:
                     # 1. Send RESPONSE_START
                     await websocket.send_json(WSResponseStartMessage(request_id=req_id).model_dump())
 
+                    messages_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
+                    if not messages_payload:
+                        messages_payload = [ChatMessagePayload(role="user", content=user_text)]
+
                     ai_req = AIRequest(
                         model=settings.AI_MODEL or "qwen3:14b",
-                        messages=[ChatMessagePayload(role="user", content=user_input.text.strip())],
+                        messages=messages_payload,
                         temperature=0.7,
                         stream=True,
                     )
 
+                    accumulated_chunks: list[str] = []
+
                     # 2. Stream chunks incrementally
                     async for chunk in provider.stream(ai_req):
                         if chunk:
+                            accumulated_chunks.append(chunk)
                             await websocket.send_json(WSTextDeltaMessage(request_id=req_id, content=chunk).model_dump())
 
                     # 3. Send RESPONSE_COMPLETE
                     await websocket.send_json(WSResponseCompleteMessage(request_id=req_id).model_dump())
+
+                    # ==========================================
+                    # Transaction 2: Persist Accumulated Assistant Message
+                    # ==========================================
+                    completed_content = "".join(accumulated_chunks).strip()
+                    if completed_content and conv_id:
+                        try:
+                            async with db_manager.session() as db:
+                                from mj.persistence.service import PersistenceService
+
+                                service = PersistenceService(db)
+                                await service.append_message(
+                                    conversation_id=conv_id,
+                                    role="assistant",
+                                    content=completed_content,
+                                    id=f"asst-{req_id}",
+                                )
+                        except Exception:
+                            logger.exception("Failed to persist assistant message in Transaction 2")
 
                 except AIException as ai_err:
                     logger.warning("AI error during stream: %s", ai_err.message)
@@ -194,7 +248,6 @@ async def websocket_chat_endpoint(
 
             elif msg_type == "INTERRUPT":
                 logger.info("Received INTERRUPT for request_id: %s", raw_data.get("request_id"))
-                # Cancellation logic placeholder for Phase 5
                 active_stream = False
 
             else:

@@ -1,4 +1,4 @@
-"""Chat API endpoint connecting desktop requests directly to AI provider."""
+"""Chat API endpoint connecting desktop requests directly to AI provider with persistent history."""
 
 from typing import Annotated
 
@@ -9,6 +9,7 @@ from mj.ai import get_ai_provider
 from mj.ai.base import AIProvider, AIRequest, ChatMessagePayload
 from mj.core.config import Settings, get_settings
 from mj.core.errors import InvalidRequestException
+from mj.persistence.database import get_db_manager
 
 router = APIRouter(tags=["chat"])
 
@@ -45,21 +46,66 @@ async def post_chat(
     payload: ChatRequest,
     settings: Annotated[Settings, Depends(get_current_settings)],
 ) -> ChatResponse:
-    """Process user message through configured AI provider and return normalized response."""
+    """Process user message through configured AI provider and persist conversation history."""
     text = payload.text.strip()
     if not text:
         raise InvalidRequestException("Chat text cannot be empty.")
 
-    provider: AIProvider = get_ai_provider(settings)
+    db_manager = get_db_manager(settings)
+    session_id = payload.session_id or "default-session"
 
+    # ==========================================
+    # Transaction 1: Persist User Message & Fetch History
+    # ==========================================
+    async with db_manager.session() as db:
+        from mj.persistence.service import PersistenceService
+
+        service = PersistenceService(db)
+        conv = await service.resolve_active_conversation(session_id=session_id)
+        conv_id = conv.id
+
+        # Persist user message
+        await service.append_message(
+            conversation_id=conv_id,
+            role="user",
+            content=text,
+        )
+
+        # Hydrate bounded recent history (last 10 messages)
+        raw_history = await service.get_conversation_history(conversation_id=conv_id, limit=10)
+
+    # Transaction 1 is fully committed & closed before AI network call
+
+    # Build AI context messages from bounded history
+    messages_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
+    if not messages_payload:
+        messages_payload = [ChatMessagePayload(role="user", content=text)]
+
+    provider: AIProvider = get_ai_provider(settings)
     ai_req = AIRequest(
         model=settings.AI_MODEL or "qwen3:14b",
-        messages=[ChatMessagePayload(role="user", content=text)],
+        messages=messages_payload,
         temperature=0.7,
         stream=False,
     )
 
+    # ==========================================
+    # Remote / Self-Hosted AI Generation (Zero open DB connection)
+    # ==========================================
     ai_res = await provider.generate(ai_req)
+
+    # ==========================================
+    # Transaction 2: Persist Assistant Message
+    # ==========================================
+    async with db_manager.session() as db:
+        from mj.persistence.service import PersistenceService
+
+        service = PersistenceService(db)
+        await service.append_message(
+            conversation_id=conv_id,
+            role="assistant",
+            content=ai_res.content,
+        )
 
     return ChatResponse(
         message=ChatMessageResponse(

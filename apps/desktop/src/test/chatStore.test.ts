@@ -25,6 +25,29 @@ describe("useChatStore Zustand State", () => {
     expect(state.messages[1].content).toBe("Hello human");
   });
 
+  it("loads historical messages into store", () => {
+    const historical = [
+      {
+        id: "hist-1",
+        role: "user" as const,
+        content: "Old message",
+        createdAt: "10:00",
+      },
+      {
+        id: "hist-2",
+        role: "assistant" as const,
+        content: "Old response",
+        createdAt: "10:01",
+      },
+    ];
+
+    useChatStore.getState().loadMessages(historical);
+    const state = useChatStore.getState();
+    expect(state.messages).toHaveLength(2);
+    expect(state.messages[0].id).toBe("hist-1");
+    expect(state.messages[1].id).toBe("hist-2");
+  });
+
   it("handles streaming assistant message lifecycle", () => {
     const streamId = "stream-msg-001";
     useChatStore.getState().startStreamingAssistantMessage(streamId);

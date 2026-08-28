@@ -71,6 +71,21 @@ class PersistenceService:
             return conv
         return await self.create_conversation(session_id=session_id, id=conversation_id, title=title)
 
+    async def resolve_active_conversation(
+        self,
+        session_id: str,
+        default_title: str = "Active Conversation",
+    ) -> Conversation:
+        """Resolve or create an active conversation under the given session without duplicating."""
+        await self.get_or_create_session(session_id)
+        existing_convs = await self.conversations.list_by_session(session_id, limit=1)
+        if existing_convs:
+            return existing_convs[0]
+        return await self.conversations.create(
+            session_id=session_id,
+            title=default_title,
+        )
+
     async def append_message(
         self,
         conversation_id: str,
@@ -80,6 +95,12 @@ class PersistenceService:
         metadata_json: dict[str, Any] | None = None,
     ) -> Message:
         """Append a message to a conversation."""
+        # Check idempotency if explicit ID is provided
+        if id:
+            existing = await self.messages.get(id)
+            if existing:
+                return existing
+
         return await self.messages.create(
             conversation_id=conversation_id,
             role=role,
@@ -102,3 +123,21 @@ class PersistenceService:
             offset=offset,
             ascending=ascending,
         )
+
+    async def get_session_messages(
+        self,
+        session_id: str,
+        limit: int = 100,
+        ascending: bool = True,
+    ) -> tuple[Conversation | None, list[Message]]:
+        """Fetch active conversation and its chronological message history for a session."""
+        existing_convs = await self.conversations.list_by_session(session_id, limit=1)
+        if not existing_convs:
+            return None, []
+        active_conv = existing_convs[0]
+        messages = await self.messages.list_by_conversation(
+            conversation_id=active_conv.id,
+            limit=limit,
+            ascending=ascending,
+        )
+        return active_conv, messages

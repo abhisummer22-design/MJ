@@ -21,6 +21,7 @@ interface ChatState {
 
   // Actions
   addMessage: (role: MessageRole, content: string, id?: string) => ChatMessage;
+  loadMessages: (messages: ChatMessage[]) => void;
   startStreamingAssistantMessage: (id: string) => ChatMessage;
   appendStreamingDelta: (id: string, delta: string) => void;
   finishStreaming: (id: string) => void;
@@ -54,6 +55,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     return newMessage;
+  },
+
+  loadMessages: (messages: ChatMessage[]) => {
+    set({ messages });
   },
 
   startStreamingAssistantMessage: (id: string) => {

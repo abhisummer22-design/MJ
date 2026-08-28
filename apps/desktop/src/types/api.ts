@@ -42,6 +42,19 @@ export interface ChatResponsePayload {
   finish_reason?: string | null;
 }
 
+export interface MessageHistoryItem {
+  id: string;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
+export interface SessionHistoryResponse {
+  session_id: string;
+  conversation_id: string | null;
+  messages: MessageHistoryItem[];
+}
+
 export interface ApiErrorDetail {
   code: string;
   message: string;

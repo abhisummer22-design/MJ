@@ -7,6 +7,9 @@ import type {
   BackendStatusResponse,
   ChatRequestPayload,
   ChatResponsePayload,
+  SessionHistoryResponse,
+  ChatMessage,
+  MessageRole,
   ApiErrorResponse,
 } from "../types/api";
 
@@ -84,7 +87,21 @@ export class ApiClient {
   }
 
   /**
-   * Send chat message to MJ Engine and receive real response from the AI provider.
+   * Fetch historical messages for a session from persistent database.
+   */
+  public async getConversationHistory(sessionId: string = "default-session"): Promise<ChatMessage[]> {
+    const res = await this.request<SessionHistoryResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages`);
+    return (res.messages || []).map((m) => ({
+      id: m.id,
+      role: (m.role as MessageRole) || "user",
+      content: m.content,
+      createdAt: new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      isStreaming: false,
+    }));
+  }
+
+  /**
+   * Send non-streaming chat message to MJ Engine and receive response.
    */
   public async sendChatMessage(content: string, sessionId: string = "default-session"): Promise<string> {
     const payload: ChatRequestPayload = {

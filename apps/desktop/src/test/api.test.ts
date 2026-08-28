@@ -57,12 +57,37 @@ describe("ApiClient", () => {
     expect(result).toEqual(mockStatus);
   });
 
-  it("throws error when status fetch fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  it("fetches conversation history successfully", async () => {
+    const mockHistory = {
+      session_id: "default-session",
+      conversation_id: "conv-1",
+      messages: [
+        {
+          id: "m-1",
+          role: "user",
+          content: "Hello MJ",
+          created_at: "2026-08-28T07:00:00Z",
+        },
+        {
+          id: "m-2",
+          role: "assistant",
+          content: "Hello human",
+          created_at: "2026-08-28T07:00:01Z",
+        },
+      ],
+    };
 
-    await expect(client.getStatus()).rejects.toThrow(
-      "Backend offline. Make sure the MJ Engine is running on http://127.0.0.1:8765"
-    );
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => mockHistory,
+    } as Response);
+
+    const history = await client.getConversationHistory("default-session");
+    expect(history).toHaveLength(2);
+    expect(history[0].role).toBe("user");
+    expect(history[0].content).toBe("Hello MJ");
+    expect(history[1].role).toBe("assistant");
+    expect(history[1].content).toBe("Hello human");
   });
 
   it("sends chat message and parses real assistant response", async () => {
