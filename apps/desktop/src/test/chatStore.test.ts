@@ -25,6 +25,34 @@ describe("useChatStore Zustand State", () => {
     expect(state.messages[1].content).toBe("Hello human");
   });
 
+  it("handles streaming assistant message lifecycle", () => {
+    const streamId = "stream-msg-001";
+    useChatStore.getState().startStreamingAssistantMessage(streamId);
+
+    let state = useChatStore.getState();
+    expect(state.isStreaming).toBe(true);
+    expect(state.streamingMessageId).toBe(streamId);
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0].content).toBe("");
+    expect(state.messages[0].isStreaming).toBe(true);
+
+    // Append delta chunks
+    useChatStore.getState().appendStreamingDelta(streamId, "Hello");
+    useChatStore.getState().appendStreamingDelta(streamId, " from");
+    useChatStore.getState().appendStreamingDelta(streamId, " MJ!");
+
+    state = useChatStore.getState();
+    expect(state.messages[0].content).toBe("Hello from MJ!");
+
+    // Finish streaming
+    useChatStore.getState().finishStreaming(streamId);
+    state = useChatStore.getState();
+    expect(state.isStreaming).toBe(false);
+    expect(state.streamingMessageId).toBeNull();
+    expect(state.messages[0].isStreaming).toBe(false);
+    expect(state.messages[0].content).toBe("Hello from MJ!");
+  });
+
   it("updates loading state", () => {
     expect(useChatStore.getState().isLoading).toBe(false);
     useChatStore.getState().setLoading(true);
@@ -45,8 +73,10 @@ describe("useChatStore Zustand State", () => {
       service: "mj-engine",
       environment: "development",
       status: "ready",
-      ai_configured: false,
+      ai_configured: true,
+      ai_reachable: true,
     });
     expect(useChatStore.getState().backendInfo?.service).toBe("mj-engine");
+    expect(useChatStore.getState().backendInfo?.ai_reachable).toBe(true);
   });
 });

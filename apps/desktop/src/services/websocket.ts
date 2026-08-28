@@ -1,42 +1,161 @@
 /**
- * WebSocket streaming service placeholder for future MJ phases.
+ * Centralized WebSocket Streaming Client for MJ Engine.
  */
 
-export interface WebSocketStreamOptions {
-  onMessage?: (chunk: string) => void;
-  onError?: (error: Event | Error) => void;
-  onClose?: () => void;
-  onOpen?: () => void;
+import type {
+  WSServerMessage,
+  WSUserInputMessage,
+  WSInterruptMessage,
+  ConnectionStatus,
+} from "../types/api";
+
+const DEFAULT_HTTP_URL = "http://127.0.0.1:8765";
+
+export function getWebSocketUrl(httpBaseUrl?: string): string {
+  const base = (httpBaseUrl || import.meta.env.VITE_MJ_API_BASE_URL || DEFAULT_HTTP_URL).replace(/\/+$/, "");
+  const wsBase = base.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
+  return `${wsBase}/ws`;
 }
 
+export type WebSocketMessageHandler = (message: WSServerMessage) => void;
+export type WebSocketStatusHandler = (status: ConnectionStatus) => void;
+
 export class WebSocketClient {
-  private socket: WebSocket | null = null;
-  private wsUrl: string;
+  private ws: WebSocket | null = null;
+  private url: string;
+  private messageHandlers: Set<WebSocketMessageHandler> = new Set();
+  private statusHandlers: Set<WebSocketStatusHandler> = new Set();
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
+  private reconnectTimeout: number | null = null;
+  private intentionallyClosed = false;
+  private status: ConnectionStatus = "DISCONNECTED";
 
-  constructor(wsUrl?: string) {
-    const defaultHttp = import.meta.env.VITE_MJ_API_BASE_URL || "http://127.0.0.1:8765";
-    const defaultWs = defaultHttp.replace(/^http/, "ws");
-    this.wsUrl = wsUrl || `${defaultWs}/ws`;
+  constructor(url?: string) {
+    this.url = url || getWebSocketUrl();
   }
 
-  public getWsUrl(): string {
-    return this.wsUrl;
+  public getStatus(): ConnectionStatus {
+    return this.status;
   }
 
-  public connect(_options: WebSocketStreamOptions = {}): void {
-    // Interface placeholder: WebSocket streaming endpoint will be implemented in future phase
+  public onMessage(handler: WebSocketMessageHandler): () => void {
+    this.messageHandlers.add(handler);
+    return () => this.messageHandlers.delete(handler);
   }
 
-  public disconnect(): void {
-    if (this.socket) {
-      this.socket.close();
-      this.socket = null;
+  public onStatusChange(handler: WebSocketStatusHandler): () => void {
+    this.statusHandlers.add(handler);
+    handler(this.status);
+    return () => this.statusHandlers.delete(handler);
+  }
+
+  private setStatus(newStatus: ConnectionStatus): void {
+    if (this.status !== newStatus) {
+      this.status = newStatus;
+      this.statusHandlers.forEach((handler) => handler(newStatus));
     }
   }
 
-  public isConnected(): boolean {
-    return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  public connect(): void {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    this.intentionallyClosed = false;
+    this.setStatus("CONNECTING");
+
+    try {
+      this.ws = new WebSocket(this.url);
+
+      this.ws.onopen = () => {
+        this.reconnectAttempts = 0;
+        this.setStatus("CONNECTED");
+      };
+
+      this.ws.onmessage = (event: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(event.data) as WSServerMessage;
+          this.messageHandlers.forEach((handler) => handler(parsed));
+        } catch {
+          // Ignore malformed WS frames
+        }
+      };
+
+      this.ws.onerror = () => {
+        this.setStatus("ERROR");
+      };
+
+      this.ws.onclose = () => {
+        this.setStatus("DISCONNECTED");
+        if (!this.intentionallyClosed) {
+          this.scheduleReconnect();
+        }
+      };
+    } catch {
+      this.setStatus("ERROR");
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectAttempts >= this.maxReconnectAttempts || this.intentionallyClosed) {
+      return;
+    }
+
+    this.reconnectAttempts += 1;
+    const delay = Math.min(1000 * this.reconnectAttempts, 5000);
+
+    if (this.reconnectTimeout !== null) {
+      clearTimeout(this.reconnectTimeout);
+    }
+
+    this.reconnectTimeout = window.setTimeout(() => {
+      this.connect();
+    }, delay);
+  }
+
+  public sendUserInput(text: string, requestId?: string, sessionId: string = "default-session"): string {
+    const reqId = requestId || `req-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error("WebSocket connection is not open. Connect before sending.");
+    }
+
+    const payload: WSUserInputMessage = {
+      type: "USER_INPUT",
+      request_id: reqId,
+      session_id: sessionId,
+      input_type: "text",
+      text,
+    };
+
+    this.ws.send(JSON.stringify(payload));
+    return reqId;
+  }
+
+  public sendInterrupt(requestId: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const payload: WSInterruptMessage = {
+        type: "INTERRUPT",
+        request_id: requestId,
+      };
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  public disconnect(): void {
+    this.intentionallyClosed = true;
+    if (this.reconnectTimeout !== null) {
+      clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = null;
+    }
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.setStatus("DISCONNECTED");
   }
 }
 
-export const wsClient = new WebSocketClient();
+export const wsService = new WebSocketClient();

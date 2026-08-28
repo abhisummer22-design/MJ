@@ -30,23 +30,28 @@ logger = get_logger("mj.ai.self_hosted")
 
 
 class SelfHostedAIAdapter(AIProvider):
-    """Adapter for connecting to self-hosted LLM endpoints over Tailscale or local networks.
-
-    Compatible with OpenAI-compatible API standards (Ollama, vLLM, LMStudio, llama.cpp, LocalAI).
-    """
+    """Adapter for connecting to self-hosted LLM endpoints over Tailscale or local networks."""
 
     def __init__(
         self,
         base_url: str | None = None,
         api_key: str | None = None,
         default_model: str | None = None,
-        timeout: int = 30,
-        max_retries: int = 2,
+        timeout: int | None = None,
+        max_retries: int | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         settings: Settings = get_settings()
-        self.base_url = (base_url or settings.AI_BASE_URL or "").rstrip("/")
-        self.api_key = api_key or settings.AI_API_KEY
+        if base_url is not None:
+            self.base_url = base_url.rstrip("/")
+        else:
+            self.base_url = (settings.AI_BASE_URL or "").rstrip("/")
+
+        if api_key is not None:
+            self.api_key = api_key
+        else:
+            self.api_key = settings.AI_API_KEY
+
         self.default_model = default_model or settings.AI_MODEL or "qwen3:14b"
         self.timeout = timeout if timeout is not None else settings.AI_TIMEOUT
         self.max_retries = max_retries if max_retries is not None else settings.AI_MAX_RETRIES
@@ -273,7 +278,6 @@ class SelfHostedAIAdapter(AIProvider):
         client = self._get_client()
         should_close = self._custom_client is None
 
-        # Determine probe URL (try /models or /v1/models)
         models_url = f"{self.base_url}/models" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/models"
         headers = self._get_headers()
 

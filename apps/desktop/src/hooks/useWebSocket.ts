@@ -1,0 +1,96 @@
+/**
+ * Hook for managing real-time WebSocket connection and streaming state.
+ */
+
+import { useEffect, useCallback, useRef } from "react";
+import { wsService } from "../services/websocket";
+import { useChatStore } from "../state/chatStore";
+import type { WSServerMessage } from "../types/api";
+
+export function useWebSocket() {
+  const {
+    addMessage,
+    startStreamingAssistantMessage,
+    appendStreamingDelta,
+    finishStreaming,
+    setLoading,
+    setError,
+    isStreaming,
+    isLoading,
+  } = useChatStore();
+
+  const activeReqIdRef = useRef<string | null>(null);
+
+  const handleServerMessage = useCallback(
+    (message: WSServerMessage) => {
+      switch (message.type) {
+        case "RESPONSE_START":
+          activeReqIdRef.current = message.request_id;
+          startStreamingAssistantMessage(message.request_id);
+          setLoading(false);
+          break;
+
+        case "TEXT_DELTA":
+          if (message.content) {
+            appendStreamingDelta(message.request_id, message.content);
+          }
+          break;
+
+        case "RESPONSE_COMPLETE":
+          finishStreaming(message.request_id);
+          activeReqIdRef.current = null;
+          break;
+
+        case "ERROR":
+          setError(message.error.message);
+          if (activeReqIdRef.current) {
+            finishStreaming(activeReqIdRef.current);
+            activeReqIdRef.current = null;
+          }
+          setLoading(false);
+          break;
+      }
+    },
+    [startStreamingAssistantMessage, appendStreamingDelta, finishStreaming, setLoading, setError]
+  );
+
+  useEffect(() => {
+    wsService.connect();
+    const unsubscribe = wsService.onMessage(handleServerMessage);
+
+    return () => {
+      unsubscribe();
+    };
+  }, [handleServerMessage]);
+
+  const sendStreamingMessage = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || isStreaming || isLoading) {
+        return;
+      }
+
+      setError(null);
+      setLoading(true);
+
+      // Add user message
+      addMessage("user", trimmed);
+
+      try {
+        const reqId = wsService.sendUserInput(trimmed);
+        activeReqIdRef.current = reqId;
+      } catch (err) {
+        setLoading(false);
+        const errMsg = err instanceof Error ? err.message : "Failed to send message over WebSocket";
+        setError(errMsg);
+      }
+    },
+    [addMessage, isStreaming, isLoading, setError, setLoading]
+  );
+
+  return {
+    sendStreamingMessage,
+    isStreaming,
+    isLoading,
+  };
+}

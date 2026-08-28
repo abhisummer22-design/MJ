@@ -11,6 +11,7 @@ export interface ChatMessage {
   role: MessageRole;
   content: string;
   createdAt: string;
+  isStreaming?: boolean;
 }
 
 export interface BackendHealthResponse {
@@ -50,3 +51,54 @@ export interface ApiErrorDetail {
 export interface ApiErrorResponse {
   error: ApiErrorDetail;
 }
+
+// ==========================================
+// WebSocket Streaming Protocol Types
+// ==========================================
+
+export type WSClientMessageType = "USER_INPUT" | "INTERRUPT";
+export type WSServerMessageType = "RESPONSE_START" | "TEXT_DELTA" | "RESPONSE_COMPLETE" | "ERROR";
+
+export interface WSUserInputMessage {
+  type: "USER_INPUT";
+  request_id: string;
+  session_id: string;
+  input_type: string;
+  text: string;
+}
+
+export interface WSInterruptMessage {
+  type: "INTERRUPT";
+  request_id: string;
+}
+
+export interface WSResponseStartMessage {
+  type: "RESPONSE_START";
+  request_id: string;
+}
+
+export interface WSTextDeltaMessage {
+  type: "TEXT_DELTA";
+  request_id: string;
+  content: string;
+}
+
+export interface WSResponseCompleteMessage {
+  type: "RESPONSE_COMPLETE";
+  request_id: string;
+}
+
+export interface WSErrorMessage {
+  type: "ERROR";
+  request_id: string;
+  error: {
+    code: string;
+    message: string;
+  };
+}
+
+export type WSServerMessage =
+  | WSResponseStartMessage
+  | WSTextDeltaMessage
+  | WSResponseCompleteMessage
+  | WSErrorMessage;

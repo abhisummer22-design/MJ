@@ -14,11 +14,16 @@ interface ChatState {
   messages: ChatMessage[];
   connectionStatus: ConnectionStatus;
   isLoading: boolean;
+  isStreaming: boolean;
+  streamingMessageId: string | null;
   lastError: string | null;
   backendInfo: BackendStatusResponse | null;
 
   // Actions
-  addMessage: (role: MessageRole, content: string) => ChatMessage;
+  addMessage: (role: MessageRole, content: string, id?: string) => ChatMessage;
+  startStreamingAssistantMessage: (id: string) => ChatMessage;
+  appendStreamingDelta: (id: string, delta: string) => void;
+  finishStreaming: (id: string) => void;
   setLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
@@ -26,19 +31,22 @@ interface ChatState {
   clearMessages: () => void;
 }
 
-export const useChatStore = create<ChatState>((set) => ({
+export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   connectionStatus: "CONNECTING",
   isLoading: false,
+  isStreaming: false,
+  streamingMessageId: null,
   lastError: null,
   backendInfo: null,
 
-  addMessage: (role: MessageRole, content: string) => {
+  addMessage: (role: MessageRole, content: string, id?: string) => {
     const newMessage: ChatMessage = {
-      id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: id || `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       role,
       content,
       createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      isStreaming: false,
     };
 
     set((state) => ({
@@ -46,6 +54,49 @@ export const useChatStore = create<ChatState>((set) => ({
     }));
 
     return newMessage;
+  },
+
+  startStreamingAssistantMessage: (id: string) => {
+    const existing = get().messages.find((m) => m.id === id);
+    if (existing) {
+      set({ isStreaming: true, streamingMessageId: id });
+      return existing;
+    }
+
+    const newMessage: ChatMessage = {
+      id,
+      role: "assistant",
+      content: "",
+      createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      isStreaming: true,
+    };
+
+    set((state) => ({
+      messages: [...state.messages, newMessage],
+      isStreaming: true,
+      streamingMessageId: id,
+    }));
+
+    return newMessage;
+  },
+
+  appendStreamingDelta: (id: string, delta: string) => {
+    set((state) => ({
+      messages: state.messages.map((msg) =>
+        msg.id === id ? { ...msg, content: msg.content + delta, isStreaming: true } : msg
+      ),
+    }));
+  },
+
+  finishStreaming: (id: string) => {
+    set((state) => ({
+      messages: state.messages.map((msg) =>
+        msg.id === id ? { ...msg, isStreaming: false } : msg
+      ),
+      isStreaming: false,
+      streamingMessageId: null,
+      isLoading: false,
+    }));
   },
 
   setLoading: (isLoading: boolean) => set({ isLoading }),
@@ -58,5 +109,10 @@ export const useChatStore = create<ChatState>((set) => ({
   setBackendInfo: (backendInfo: BackendStatusResponse | null) =>
     set({ backendInfo }),
 
-  clearMessages: () => set({ messages: [] }),
+  clearMessages: () =>
+    set({
+      messages: [],
+      isStreaming: false,
+      streamingMessageId: null,
+    }),
 }));

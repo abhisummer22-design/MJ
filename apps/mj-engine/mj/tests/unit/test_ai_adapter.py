@@ -24,8 +24,8 @@ def mock_httpx_client():
 
 @pytest.mark.asyncio
 async def test_ai_provider_missing_config():
-    """Adapter raises AIConfigException if base_url is omitted."""
-    adapter = SelfHostedAIAdapter(base_url=None, client=AsyncMock())
+    """Adapter raises AIConfigException if base_url is empty."""
+    adapter = SelfHostedAIAdapter(base_url="", client=AsyncMock())
     with pytest.raises(AIConfigException):
         await adapter.generate("Hello")
 
@@ -207,7 +207,7 @@ async def test_health_check_states(mock_httpx_client):
     assert status.reachable is False
 
     # 4. CONFIG_ERROR
-    empty_adapter = SelfHostedAIAdapter(base_url=None, client=mock_httpx_client)
+    empty_adapter = SelfHostedAIAdapter(base_url="", client=mock_httpx_client)
     status = await empty_adapter.health_check()
     assert status.status == "CONFIG_ERROR"
     assert status.reachable is False

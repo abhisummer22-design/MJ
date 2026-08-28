@@ -8,7 +8,7 @@ from mj.core.config import Settings
 
 def test_default_settings() -> None:
     """Validate baseline default configuration values."""
-    settings = Settings()
+    settings = Settings(_env_file=None)
     assert settings.APP_NAME == "MJ"
     assert settings.APP_ENV == "development"
     assert settings.APP_HOST == "127.0.0.1"
@@ -35,7 +35,7 @@ def test_environment_variable_overrides() -> None:
         "AI_MAX_RETRIES": "5",
     }
     with patch.dict(os.environ, env_vars, clear=False):
-        settings = Settings()
+        settings = Settings(_env_file=None)
         assert settings.APP_NAME == "MJ-Custom"
         assert settings.APP_ENV == "staging"
         assert settings.APP_HOST == "0.0.0.0"
@@ -50,13 +50,14 @@ def test_environment_variable_overrides() -> None:
 def test_cors_origins_parsing_from_string() -> None:
     """Validate that comma-separated ALLOWED_ORIGINS string is properly parsed into a list."""
     with patch.dict(os.environ, {"ALLOWED_ORIGINS": "http://localhost:3000, https://mj.internal"}, clear=False):
-        settings = Settings()
+        settings = Settings(_env_file=None)
         assert settings.cors_origins == ["http://localhost:3000", "https://mj.internal"]
 
 
 def test_missing_optional_ai_config_is_safe() -> None:
     """Validate that omitting all AI configuration is valid and safe."""
     settings = Settings(
+        _env_file=None,
         AI_BASE_URL=None,
         AI_API_KEY=None,
         AI_MODEL=None,
