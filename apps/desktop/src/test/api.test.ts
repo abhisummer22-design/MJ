@@ -45,7 +45,8 @@ describe("ApiClient", () => {
       service: "mj-engine",
       environment: "development",
       status: "ready",
-      ai_configured: false,
+      ai_configured: true,
+      ai_reachable: true,
     };
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
       ok: true,
@@ -64,15 +65,51 @@ describe("ApiClient", () => {
     );
   });
 
-  it("returns truthful foundation message when /chat endpoint returns 404", async () => {
+  it("sends chat message and parses real assistant response", async () => {
+    const mockChatResponse = {
+      message: {
+        role: "assistant",
+        content: "Hello from Qwen3 model via Tailscale!",
+      },
+      model: "qwen3:14b",
+      finish_reason: "stop",
+    };
+
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
-      ok: false,
-      status: 404,
-      statusText: "Not Found",
-      json: async () => ({ error: { code: "NOT_FOUND", message: "Not Found" } }),
+      ok: true,
+      json: async () => mockChatResponse,
     } as Response);
 
-    const response = await client.sendChatMessage("Hello MJ");
-    expect(response).toContain("MJ backend is connected, but chat execution is not available yet");
+    const result = await client.sendChatMessage("Hello MJ");
+    expect(result).toBe("Hello from Qwen3 model via Tailscale!");
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:8765/chat",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          session_id: "default-session",
+          input_type: "text",
+          text: "Hello MJ",
+        }),
+      })
+    );
+  });
+
+  it("throws normalized error when /chat fails", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      statusText: "Service Unavailable",
+      json: async () => ({
+        error: {
+          code: "AI_ENDPOINT_UNREACHABLE",
+          message: "AI endpoint is unreachable. Verify Tailscale.",
+        },
+      }),
+    } as Response);
+
+    await expect(client.sendChatMessage("Hello")).rejects.toThrow(
+      "AI endpoint is unreachable. Verify Tailscale."
+    );
   });
 });

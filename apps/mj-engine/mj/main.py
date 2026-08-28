@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from mj.api.routes.chat import router as chat_router
 from mj.api.routes.health import router as health_router
 from mj.api.routes.status import router as status_router
 from mj.core.config import Settings, get_settings
@@ -167,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 4. Register API Routers
     app.include_router(health_router)
     app.include_router(status_router)
+    app.include_router(chat_router)
 
     return app
 

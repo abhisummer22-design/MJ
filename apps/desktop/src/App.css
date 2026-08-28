@@ -108,6 +108,18 @@ body, html, #root {
   border: 1px solid rgba(239, 68, 68, 0.25);
 }
 
+.status-ai-online {
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.status-ai-offline {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
 .status-meta {
   font-size: 0.75rem;
   color: #64748b;

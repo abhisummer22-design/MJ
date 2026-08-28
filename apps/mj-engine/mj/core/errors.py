@@ -48,3 +48,86 @@ class ResourceNotFoundException(MJEngineException):
 
     def __init__(self, message: str = "Requested resource not found", extra: dict[str, Any] | None = None) -> None:
         super().__init__(code="NOT_FOUND", message=message, status_code=404, extra=extra)
+
+
+# AI Provider specific exceptions
+class AIException(MJEngineException):
+    """Base exception for AI provider integration."""
+
+    def __init__(
+        self,
+        code: str = "AI_ERROR",
+        message: str = "AI provider encountered an error",
+        status_code: int = 502,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=status_code, extra=extra)
+
+
+class AIAuthException(AIException):
+    """Exception for AI provider authentication failures (401/403)."""
+
+    def __init__(self, message: str = "AI provider authentication failed", extra: dict[str, Any] | None = None) -> None:
+        super().__init__(code="AI_AUTH_FAILED", message=message, status_code=401, extra=extra)
+
+
+class AITimeoutException(AIException):
+    """Exception for AI provider request timeouts."""
+
+    def __init__(self, message: str = "AI provider request timed out", extra: dict[str, Any] | None = None) -> None:
+        super().__init__(code="AI_TIMEOUT", message=message, status_code=504, extra=extra)
+
+
+class AIEndpointUnreachableException(AIException):
+    """Exception when AI endpoint or Tailscale route is unreachable."""
+
+    def __init__(
+        self,
+        message: str = "AI endpoint is unreachable. Verify network or Tailscale connection.",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code="AI_ENDPOINT_UNREACHABLE", message=message, status_code=503, extra=extra)
+
+
+class AIInvalidResponseException(AIException):
+    """Exception when AI provider returns malformed or unexpected response format."""
+
+    def __init__(
+        self,
+        message: str = "AI provider returned an invalid response schema",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code="AI_INVALID_RESPONSE", message=message, status_code=502, extra=extra)
+
+
+class AIServerErrorException(AIException):
+    """Exception when AI provider returns 5xx server error."""
+
+    def __init__(
+        self,
+        message: str = "AI provider server encountered an internal error",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code="AI_SERVER_ERROR", message=message, status_code=502, extra=extra)
+
+
+class AIRequestException(AIException):
+    """Exception when AI provider rejects request parameters (400/422)."""
+
+    def __init__(
+        self,
+        message: str = "AI provider rejected the request parameters",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code="AI_REQUEST_FAILED", message=message, status_code=400, extra=extra)
+
+
+class AIConfigException(AIException):
+    """Exception when AI provider configuration is missing or invalid."""
+
+    def __init__(
+        self,
+        message: str = "AI provider is not configured. Set AI_BASE_URL and AI_MODEL.",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code="AI_CONFIG_ERROR", message=message, status_code=503, extra=extra)

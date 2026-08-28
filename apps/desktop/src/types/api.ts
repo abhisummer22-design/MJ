@@ -23,6 +23,22 @@ export interface BackendStatusResponse {
   environment: string;
   status: string;
   ai_configured: boolean;
+  ai_reachable?: boolean;
+}
+
+export interface ChatRequestPayload {
+  session_id: string;
+  input_type: string;
+  text: string;
+}
+
+export interface ChatResponsePayload {
+  message: {
+    role: string;
+    content: string;
+  };
+  model: string;
+  finish_reason?: string | null;
 }
 
 export interface ApiErrorDetail {

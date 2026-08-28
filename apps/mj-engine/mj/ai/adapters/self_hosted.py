@@ -1,0 +1,326 @@
+"""Self-hosted OpenAI-compatible AI adapter with Tailscale support."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+
+from mj.ai.base import (
+    AIHealthStatus,
+    AIProvider,
+    AIRequest,
+    AIResponse,
+    ChatMessagePayload,
+)
+from mj.core.config import Settings, get_settings
+from mj.core.errors import (
+    AIAuthException,
+    AIConfigException,
+    AIEndpointUnreachableException,
+    AIInvalidResponseException,
+    AIRequestException,
+    AIServerErrorException,
+    AITimeoutException,
+)
+from mj.core.logging import get_logger
+
+logger = get_logger("mj.ai.self_hosted")
+
+
+class SelfHostedAIAdapter(AIProvider):
+    """Adapter for connecting to self-hosted LLM endpoints over Tailscale or local networks.
+
+    Compatible with OpenAI-compatible API standards (Ollama, vLLM, LMStudio, llama.cpp, LocalAI).
+    """
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        default_model: str | None = None,
+        timeout: int = 30,
+        max_retries: int = 2,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        settings: Settings = get_settings()
+        self.base_url = (base_url or settings.AI_BASE_URL or "").rstrip("/")
+        self.api_key = api_key or settings.AI_API_KEY
+        self.default_model = default_model or settings.AI_MODEL or "qwen3:14b"
+        self.timeout = timeout if timeout is not None else settings.AI_TIMEOUT
+        self.max_retries = max_retries if max_retries is not None else settings.AI_MAX_RETRIES
+        self._custom_client = client
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._custom_client:
+            return self._custom_client
+        return httpx.AsyncClient(timeout=httpx.Timeout(float(self.timeout)))
+
+    def _get_headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self.api_key and self.api_key.strip():
+            headers["Authorization"] = f"Bearer {self.api_key.strip()}"
+        return headers
+
+    def _get_chat_url(self) -> str:
+        if not self.base_url:
+            raise AIConfigException("AI_BASE_URL is not configured.")
+
+        # Ensure /v1/chat/completions or /chat/completions structure
+        if self.base_url.endswith("/v1") or "/v1/" in self.base_url:
+            return f"{self.base_url}/chat/completions"
+        else:
+            return f"{self.base_url}/v1/chat/completions"
+
+    def _normalize_request(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AIRequest:
+        if isinstance(request, AIRequest):
+            return request
+        if isinstance(request, str):
+            messages = [ChatMessagePayload(role="user", content=request)]
+            return AIRequest(
+                model=kwargs.get("model") or self.default_model,
+                messages=messages,
+                temperature=kwargs.get("temperature", 0.7),
+                max_tokens=kwargs.get("max_tokens"),
+                stream=kwargs.get("stream", False),
+            )
+        if isinstance(request, list):
+            messages = [ChatMessagePayload(role=m.get("role", "user"), content=m.get("content", "")) for m in request]
+            return AIRequest(
+                model=kwargs.get("model") or self.default_model,
+                messages=messages,
+                temperature=kwargs.get("temperature", 0.7),
+                max_tokens=kwargs.get("max_tokens"),
+                stream=kwargs.get("stream", False),
+            )
+        raise AIRequestException("Invalid request format provided to AI provider.")
+
+    async def generate(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AIResponse:
+        """Generate response from self-hosted model with bounded retries."""
+        norm_req = self._normalize_request(request, **kwargs)
+        url = self._get_chat_url()
+        headers = self._get_headers()
+
+        payload = {
+            "model": norm_req.model or self.default_model,
+            "messages": [m.model_dump() for m in norm_req.messages],
+            "temperature": norm_req.temperature,
+            "stream": False,
+        }
+        if norm_req.max_tokens:
+            payload["max_tokens"] = norm_req.max_tokens
+        if norm_req.extra:
+            payload.update(norm_req.extra)
+
+        client = self._get_client()
+        should_close = self._custom_client is None
+
+        attempt = 0
+        last_exception: Exception | None = None
+
+        try:
+            while attempt <= self.max_retries:
+                attempt += 1
+                try:
+                    logger.info(
+                        "Sending request to self-hosted AI model '%s' (attempt %d/%d)",
+                        payload["model"],
+                        attempt,
+                        self.max_retries + 1,
+                    )
+                    resp = await client.post(url, json=payload, headers=headers)
+
+                    if resp.status_code in (401, 403):
+                        logger.error("AI provider authentication failed (status %d)", resp.status_code)
+                        raise AIAuthException("AI provider authentication failed. Check your AI_API_KEY.")
+
+                    if resp.status_code in (400, 422):
+                        error_detail = resp.text[:200]
+                        logger.error("AI provider rejected request: %s", error_detail)
+                        raise AIRequestException(f"AI provider rejected request: {error_detail}")
+
+                    if resp.status_code >= 500:
+                        if attempt <= self.max_retries:
+                            logger.warning(
+                                "Transient 5xx error from AI endpoint (%d). Retrying...",
+                                resp.status_code,
+                            )
+                            await asyncio.sleep(0.5 * attempt)
+                            continue
+                        raise AIServerErrorException(
+                            f"AI provider server error ({resp.status_code}): {resp.text[:200]}"
+                        )
+
+                    resp.raise_for_status()
+
+                    try:
+                        data = resp.json()
+                    except Exception as json_err:
+                        raise AIInvalidResponseException(
+                            f"Failed to parse JSON response from AI provider: {json_err}"
+                        ) from json_err
+
+                    choices = data.get("choices")
+                    if not choices or not isinstance(choices, list) or len(choices) == 0:
+                        raise AIInvalidResponseException("AI provider response missing choices array.")
+
+                    choice = choices[0]
+                    message = choice.get("message", {})
+                    content = message.get("content") or ""
+                    finish_reason = choice.get("finish_reason")
+                    model = data.get("model", norm_req.model)
+                    usage = data.get("usage")
+
+                    return AIResponse(
+                        content=content,
+                        model=model,
+                        finish_reason=finish_reason,
+                        usage=usage,
+                        raw_metadata={"id": data.get("id"), "created": data.get("created")},
+                    )
+
+                except (httpx.ConnectError, httpx.NetworkError) as net_err:
+                    last_exception = net_err
+                    logger.warning("Network connection failure to AI endpoint: %s", net_err)
+                    if attempt <= self.max_retries:
+                        await asyncio.sleep(0.5 * attempt)
+                        continue
+                    raise AIEndpointUnreachableException(
+                        f"Could not connect to AI endpoint ({self.base_url}). Ensure Tailscale/server is active."
+                    ) from net_err
+
+                except httpx.TimeoutException as timeout_err:
+                    last_exception = timeout_err
+                    logger.warning("Request to AI endpoint timed out (%ds)", self.timeout)
+                    if attempt <= self.max_retries:
+                        await asyncio.sleep(0.5 * attempt)
+                        continue
+                    raise AITimeoutException(
+                        f"AI provider request timed out after {self.timeout} seconds."
+                    ) from timeout_err
+
+            if last_exception:
+                raise last_exception
+            raise AIEndpointUnreachableException("Failed to obtain response after max retries.")
+
+        finally:
+            if should_close:
+                await client.aclose()
+
+    async def stream(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AsyncIterator[str]:
+        """Stream tokens from self-hosted model using Server-Sent Events (SSE)."""
+        norm_req = self._normalize_request(request, **kwargs)
+        url = self._get_chat_url()
+        headers = self._get_headers()
+
+        payload = {
+            "model": norm_req.model or self.default_model,
+            "messages": [m.model_dump() for m in norm_req.messages],
+            "temperature": norm_req.temperature,
+            "stream": True,
+        }
+        if norm_req.max_tokens:
+            payload["max_tokens"] = norm_req.max_tokens
+
+        client = self._get_client()
+        should_close = self._custom_client is None
+
+        try:
+            async with client.stream("POST", url, json=payload, headers=headers) as response:
+                if response.status_code in (401, 403):
+                    raise AIAuthException("AI provider authentication failed during stream.")
+                if response.status_code >= 400:
+                    raise AIRequestException(f"AI provider streaming error ({response.status_code})")
+
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    if line.startswith("data: "):
+                        data_str = line[6:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_data = json.loads(data_str)
+                            choices = chunk_data.get("choices", [])
+                            if choices:
+                                delta = choices[0].get("delta", {})
+                                token = delta.get("content", "")
+                                if token:
+                                    yield token
+                        except json.JSONDecodeError:
+                            continue
+        except (httpx.ConnectError, httpx.NetworkError) as err:
+            raise AIEndpointUnreachableException(f"Stream disconnected: {err}") from err
+        except httpx.TimeoutException as err:
+            raise AITimeoutException("Stream timed out.") from err
+        finally:
+            if should_close:
+                await client.aclose()
+
+    async def health_check(self) -> AIHealthStatus:
+        """Probe AI endpoint to verify connectivity and readiness."""
+        if not self.base_url:
+            return AIHealthStatus(
+                status="CONFIG_ERROR",
+                reachable=False,
+                details="AI_BASE_URL is not configured.",
+            )
+
+        client = self._get_client()
+        should_close = self._custom_client is None
+
+        # Determine probe URL (try /models or /v1/models)
+        models_url = f"{self.base_url}/models" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/models"
+        headers = self._get_headers()
+
+        try:
+            resp = await client.get(models_url, headers=headers)
+            if resp.status_code == 200:
+                return AIHealthStatus(
+                    status="ONLINE",
+                    reachable=True,
+                    model=self.default_model,
+                    details="AI endpoint operational and reachable.",
+                )
+            if resp.status_code in (401, 403):
+                return AIHealthStatus(
+                    status="AUTH_FAILED",
+                    reachable=False,
+                    details="Authentication failed (401/403). Check AI_API_KEY.",
+                )
+            return AIHealthStatus(
+                status="INVALID_RESPONSE",
+                reachable=False,
+                details=f"Unexpected status code {resp.status_code} from probe.",
+            )
+        except (httpx.ConnectError, httpx.NetworkError):
+            return AIHealthStatus(
+                status="OFFLINE",
+                reachable=False,
+                details=f"Could not connect to {self.base_url}. Verify Tailscale/server.",
+            )
+        except httpx.TimeoutException:
+            return AIHealthStatus(
+                status="TIMEOUT",
+                reachable=False,
+                details="Health check request timed out.",
+            )
+        finally:
+            if should_close:
+                await client.aclose()
+
+    async def get_model_info(self) -> dict[str, Any]:
+        """Return safe model metadata without credentials."""
+        health = await self.health_check()
+        return {
+            "configured": bool(self.base_url),
+            "model": self.default_model,
+            "status": health.status,
+            "reachable": health.reachable,
+            "timeout": self.timeout,
+            "max_retries": self.max_retries,
+        }

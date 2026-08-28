@@ -5,6 +5,8 @@
 import type {
   BackendHealthResponse,
   BackendStatusResponse,
+  ChatRequestPayload,
+  ChatResponsePayload,
   ApiErrorResponse,
 } from "../types/api";
 
@@ -14,7 +16,7 @@ export class ApiClient {
   private baseUrl: string;
   private timeoutMs: number;
 
-  constructor(baseUrl?: string, timeoutMs: number = 5000) {
+  constructor(baseUrl?: string, timeoutMs: number = 35000) {
     this.baseUrl = (baseUrl || import.meta.env.VITE_MJ_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.timeoutMs = timeoutMs;
   }
@@ -49,7 +51,7 @@ export class ApiClient {
             errorMessage = errorBody.error.message;
           }
         } catch {
-          // Response was not JSON, retain default error message
+          // Non-JSON error body fallback
         }
         throw new Error(errorMessage);
       }
@@ -58,7 +60,7 @@ export class ApiClient {
     } catch (error) {
       clearTimeout(timeoutId);
       if (error instanceof DOMException && error.name === "AbortError") {
-        throw new Error("Request timeout. The MJ backend did not respond in time.");
+        throw new Error("Request timeout. The MJ backend or AI model took too long to respond.");
       }
       if (error instanceof TypeError && error.message.includes("Failed to fetch")) {
         throw new Error("Backend offline. Make sure the MJ Engine is running on " + this.baseUrl);
@@ -75,32 +77,32 @@ export class ApiClient {
   }
 
   /**
-   * Fetch backend status and readiness metadata.
+   * Fetch backend status, environment, and AI reachability metadata.
    */
   public async getStatus(): Promise<BackendStatusResponse> {
     return this.request<BackendStatusResponse>("/status");
   }
 
   /**
-   * Send chat message.
-   * Note: The Step 0.2 backend does not yet expose /chat.
-   * This method gracefully handles the foundation state without simulating AI.
+   * Send chat message to MJ Engine and receive real response from the AI provider.
    */
-  public async sendChatMessage(_content: string): Promise<string> {
-    try {
-      // Attempt chat endpoint if implemented in future phases
-      const res = await this.request<{ response: string }>("/chat", {
-        method: "POST",
-        body: JSON.stringify({ message: _content }),
-      });
-      return res.response;
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      if (errorMsg.includes("404") || errorMsg.includes("Not Found")) {
-        return "MJ backend is connected, but chat execution is not available yet (Phase 0 / Step 0.3 foundation baseline).";
-      }
-      throw err;
+  public async sendChatMessage(content: string, sessionId: string = "default-session"): Promise<string> {
+    const payload: ChatRequestPayload = {
+      session_id: sessionId,
+      input_type: "text",
+      text: content,
+    };
+
+    const res = await this.request<ChatResponsePayload>("/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.message || typeof res.message.content !== "string") {
+      throw new Error("Invalid response format received from MJ chat service.");
     }
+
+    return res.message.content;
   }
 }
 
