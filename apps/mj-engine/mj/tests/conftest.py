@@ -1,12 +1,34 @@
-"""Pytest test fixtures and configuration."""
+"""Global pytest configuration and fixtures."""
+
+from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
 
-from mj.main import app
+from mj.core.config import Settings, get_settings
+from mj.main import create_app
 
 
 @pytest.fixture
-def client() -> TestClient:
-    """Provide a TestClient instance for API tests."""
-    return TestClient(app)
+def test_settings() -> Settings:
+    """Provide a predictable test settings instance."""
+    return Settings(
+        APP_NAME="MJ-Test",
+        APP_ENV="test",
+        APP_HOST="127.0.0.1",
+        APP_PORT=8765,
+        LOG_LEVEL="DEBUG",
+        AI_BASE_URL=None,
+        AI_API_KEY=None,
+    )
+
+
+@pytest.fixture
+def client(test_settings: Settings) -> Generator[TestClient, None, None]:
+    """Provide a TestClient instance with test settings."""
+    app = create_app(settings=test_settings)
+    # Clear cache before yielding
+    get_settings.cache_clear()
+    with TestClient(app, raise_server_exceptions=False) as c:
+        yield c
+    get_settings.cache_clear()

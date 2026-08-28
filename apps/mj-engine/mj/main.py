@@ -1,39 +1,172 @@
 """MJ Engine entry point and FastAPI application setup."""
 
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import Response
 
 from mj.api.routes.health import router as health_router
-from mj.core.config import get_settings
+from mj.api.routes.status import router as status_router
+from mj.core.config import Settings, get_settings
+from mj.core.errors import ErrorDetail, ErrorResponse, MJEngineException
+from mj.core.logging import get_logger, request_id_ctx, setup_logging
+
+logger = get_logger("mj.engine")
 
 
-def create_app() -> FastAPI:
+class RequestCorrelationMiddleware(BaseHTTPMiddleware):
+    """Middleware to manage X-Request-ID and log request timing."""
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        start_time = time.perf_counter()
+
+        # Read or generate Request / Correlation ID
+        incoming_id = request.headers.get("X-Request-ID")
+        request_id = incoming_id.strip() if incoming_id and incoming_id.strip() else uuid.uuid4().hex
+        request.state.request_id = request_id
+
+        # Set context variable for structured logging
+        token = request_id_ctx.set(request_id)
+
+        logger.info("Incoming %s %s", request.method, request.url.path)
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception("Unhandled error processing %s %s", request.method, request.url.path)
+            raise
+        finally:
+            elapsed_ms = (time.perf_counter() - start_time) * 1000
+            # Reset context variable after request completion
+            request_id_ctx.reset(token)
+
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "Completed %s %s -> %d (%.2fms)",
+            request.method,
+            request.url.path,
+            response.status_code,
+            elapsed_ms,
+        )
+        return response
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Manage application startup and shutdown lifecycles."""
+    settings: Settings = getattr(app.state, "settings", None) or get_settings()
+    setup_logging(settings.LOG_LEVEL)
+
+    logger.info("========================================")
+    logger.info("Starting %s Engine (%s environment)", settings.APP_NAME, settings.APP_ENV)
+    logger.info("Host: %s:%d | Log level: %s", settings.APP_HOST, settings.APP_PORT, settings.LOG_LEVEL)
+    logger.info("AI Configured: %s", settings.is_ai_configured)
+    logger.info("========================================")
+
+    # Yield control to running application
+    yield
+
+    # Clean shutdown
+    logger.info("Shutting down %s Engine... Cleanup complete.", settings.APP_NAME)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
-    settings = get_settings()
+    app_settings = settings or get_settings()
 
     app = FastAPI(
-        title="MJ Engine",
+        title=f"{app_settings.APP_NAME} Engine",
         description="Voice-First AI Operating Assistant Backend Engine",
         version="0.1.0",
-        debug=settings.DEBUG,
+        debug=(app_settings.APP_ENV == "development"),
+        lifespan=lifespan,
     )
 
-    # Allow local frontend clients (Tauri / Vite dev server)
+    # Attach settings to application state
+    app.state.settings = app_settings
+
+    # 1. Request Correlation & Logging Middleware
+    app.add_middleware(RequestCorrelationMiddleware)
+
+    # 2. CORS Middleware
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:1420",
-            "http://127.0.0.1:1420",
-            "tauri://localhost",
-        ],
+        allow_origins=app_settings.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    # Register API routers
+    # 3. Exception Handlers for Centralized Error Format
+    @app.exception_handler(MJEngineException)
+    async def handle_mj_exception(request: Request, exc: MJEngineException) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        payload = ErrorResponse(
+            error=ErrorDetail(
+                code=exc.code,
+                message=exc.message,
+                request_id=request_id,
+            )
+        )
+        return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        code_map = {
+            404: "NOT_FOUND",
+            400: "INVALID_REQUEST",
+            401: "UNAUTHORIZED",
+            403: "FORBIDDEN",
+            405: "METHOD_NOT_ALLOWED",
+        }
+        code = code_map.get(exc.status_code, f"HTTP_{exc.status_code}")
+        payload = ErrorResponse(
+            error=ErrorDetail(
+                code=code,
+                message=str(exc.detail),
+                request_id=request_id,
+            )
+        )
+        return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_exception(request: Request, exc: RequestValidationError) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        payload = ErrorResponse(
+            error=ErrorDetail(
+                code="VALIDATION_ERROR",
+                message=str(exc),
+                request_id=request_id,
+            )
+        )
+        return JSONResponse(status_code=422, content=payload.model_dump())
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        logger.exception("Unhandled server exception: %s", exc)
+        payload = ErrorResponse(
+            error=ErrorDetail(
+                code="INTERNAL_SERVER_ERROR",
+                message="An unexpected internal error occurred",
+                request_id=request_id,
+            )
+        )
+        return JSONResponse(status_code=500, content=payload.model_dump())
+
+    # 4. Register API Routers
     app.include_router(health_router)
+    app.include_router(status_router)
 
     return app
 
@@ -42,13 +175,14 @@ app = create_app()
 
 
 def start() -> None:
-    """Run the application using Uvicorn server."""
+    """Start the application using Uvicorn server."""
     settings = get_settings()
     uvicorn.run(
         "mj.main:app",
-        host=settings.HOST,
-        port=settings.PORT,
-        reload=settings.DEBUG,
+        host=settings.APP_HOST,
+        port=settings.APP_PORT,
+        log_level=settings.LOG_LEVEL.lower(),
+        reload=(settings.APP_ENV == "development"),
     )
 
 
