@@ -173,6 +173,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return JSONResponse(status_code=500, content=payload.model_dump())
 
+    # Root index endpoint
+    @app.get("/", include_in_schema=False)
+    async def root_index() -> dict[str, str]:
+        return {
+            "service": "mj-engine",
+            "status": "ready",
+            "ui_url": "http://localhost:1420",
+            "docs_url": "/docs",
+            "health_url": "/health",
+            "status_url": "/status",
+        }
+
     # 4. Register API Routers
     app.include_router(health_router)
     app.include_router(status_router)

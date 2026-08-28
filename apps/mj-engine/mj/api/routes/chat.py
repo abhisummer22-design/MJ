@@ -9,6 +9,7 @@ from mj.ai import get_ai_provider
 from mj.ai.base import AIProvider, AIRequest, ChatMessagePayload
 from mj.core.config import Settings, get_settings
 from mj.core.errors import InvalidRequestException
+from mj.nlp import get_nlp_service
 from mj.persistence.database import get_db_manager
 
 router = APIRouter(tags=["chat"])
@@ -47,12 +48,16 @@ async def post_chat(
     settings: Annotated[Settings, Depends(get_current_settings)],
 ) -> ChatResponse:
     """Process user message through configured AI provider and persist conversation history."""
-    text = payload.text.strip()
-    if not text:
+    if not payload.text or not payload.text.strip():
         raise InvalidRequestException("Chat text cannot be empty.")
 
-    db_manager = get_db_manager(settings)
+    # 1. NLP Input Normalization & Language Analysis
+    nlp_service = get_nlp_service()
     session_id = payload.session_id or "default-session"
+    normalized_input = nlp_service.normalize(raw_text=payload.text, session_id=session_id)
+    user_text = normalized_input.normalized_text
+
+    db_manager = get_db_manager(settings)
 
     # ==========================================
     # Transaction 1: Persist User Message & Fetch History
@@ -64,11 +69,17 @@ async def post_chat(
         conv = await service.resolve_active_conversation(session_id=session_id)
         conv_id = conv.id
 
-        # Persist user message
+        # Persist user message with NLP metadata
         await service.append_message(
             conversation_id=conv_id,
             role="user",
-            content=text,
+            content=user_text,
+            metadata_json={
+                "raw_text": normalized_input.raw_text,
+                "language": normalized_input.language.value,
+                "is_question": normalized_input.is_question,
+                "is_command": normalized_input.is_command,
+            },
         )
 
         # Hydrate bounded recent history (last 10 messages)
@@ -79,7 +90,7 @@ async def post_chat(
     # Build AI context messages from bounded history
     messages_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
     if not messages_payload:
-        messages_payload = [ChatMessagePayload(role="user", content=text)]
+        messages_payload = [ChatMessagePayload(role="user", content=user_text)]
 
     provider: AIProvider = get_ai_provider(settings)
     ai_req = AIRequest(

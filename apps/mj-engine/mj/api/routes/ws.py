@@ -1,4 +1,4 @@
-"""Real-time WebSocket streaming route with persistence for MJ Assistant."""
+"""Real-time WebSocket streaming route with persistence and NLP input normalization."""
 
 import json
 import uuid
@@ -10,8 +10,9 @@ from pydantic import BaseModel, Field, ValidationError
 from mj.ai import get_ai_provider
 from mj.ai.base import AIProvider, AIRequest, ChatMessagePayload
 from mj.core.config import Settings, get_settings
-from mj.core.errors import AIException
+from mj.core.errors import AIException, InvalidRequestException
 from mj.core.logging import get_logger
+from mj.nlp import get_nlp_service
 from mj.persistence.database import get_db_manager
 
 logger = get_logger("mj.ws")
@@ -99,6 +100,7 @@ async def websocket_chat_endpoint(
 
     provider: AIProvider = get_ai_provider(settings)
     db_manager = get_db_manager(settings)
+    nlp_service = get_nlp_service()
     active_stream: bool = False
 
     try:
@@ -150,7 +152,27 @@ async def websocket_chat_endpoint(
                 active_stream = True
                 req_id = user_input.request_id
                 session_id = user_input.session_id or "default-session"
-                user_text = user_input.text.strip()
+
+                # 1. NLP Normalization
+                try:
+                    normalized = nlp_service.normalize(
+                        raw_text=user_input.text,
+                        request_id=req_id,
+                        session_id=session_id,
+                    )
+                    user_text = normalized.normalized_text
+                except (InvalidRequestException, ValidationError, ValueError) as norm_err:
+                    await websocket.send_json(
+                        WSErrorMessage(
+                            request_id=req_id,
+                            error=WSErrorDetail(
+                                code="INVALID_INPUT",
+                                message=str(norm_err),
+                            ),
+                        ).model_dump()
+                    )
+                    active_stream = False
+                    continue
 
                 conv_id: str | None = None
                 raw_history = []
@@ -171,6 +193,12 @@ async def websocket_chat_endpoint(
                             role="user",
                             content=user_text,
                             id=f"usr-{req_id}",
+                            metadata_json={
+                                "raw_text": normalized.raw_text,
+                                "language": normalized.language.value,
+                                "is_question": normalized.is_question,
+                                "is_command": normalized.is_command,
+                            },
                         )
                         raw_history = await service.get_conversation_history(conversation_id=conv_id, limit=10)
                 except Exception:
