@@ -1,4 +1,4 @@
-"""Unit tests for WebSocket /ws streaming endpoint."""
+"""Unit tests for WebSocket /ws streaming endpoint with database isolation."""
 
 from collections.abc import AsyncIterator
 from unittest.mock import patch
@@ -25,6 +25,7 @@ def test_websocket_valid_user_input_stream() -> None:
     settings = Settings(
         APP_NAME="MJ-WS-Test",
         APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
         AI_BASE_URL="http://ai.local/v1",
         AI_MODEL="qwen3:14b",
     )
@@ -69,6 +70,7 @@ def test_websocket_ai_error_event() -> None:
     settings = Settings(
         APP_NAME="MJ-WS-Test",
         APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
         AI_BASE_URL="http://ai.local/v1",
     )
     app = create_app(settings=settings)
@@ -104,7 +106,8 @@ def test_websocket_ai_error_event() -> None:
 
 def test_websocket_invalid_json() -> None:
     """Validate that sending invalid JSON string yields INVALID_JSON error."""
-    app = create_app()
+    settings = Settings(APP_ENV="test", DATABASE_URL="sqlite+aiosqlite:///:memory:")
+    app = create_app(settings=settings)
     with TestClient(app) as client, client.websocket_connect("/ws") as ws:
         ws.send_text("not a valid json payload")
         msg = ws.receive_json()
@@ -114,7 +117,8 @@ def test_websocket_invalid_json() -> None:
 
 def test_websocket_validation_error() -> None:
     """Validate that missing required text field in USER_INPUT yields VALIDATION_ERROR."""
-    app = create_app()
+    settings = Settings(APP_ENV="test", DATABASE_URL="sqlite+aiosqlite:///:memory:")
+    app = create_app(settings=settings)
     with TestClient(app) as client, client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "USER_INPUT", "request_id": "req-bad"})
         msg = ws.receive_json()
@@ -124,7 +128,8 @@ def test_websocket_validation_error() -> None:
 
 def test_websocket_unknown_message_type() -> None:
     """Validate that unsupported message type yields UNKNOWN_MESSAGE_TYPE."""
-    app = create_app()
+    settings = Settings(APP_ENV="test", DATABASE_URL="sqlite+aiosqlite:///:memory:")
+    app = create_app(settings=settings)
     with TestClient(app) as client, client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "UNKNOWN_ACTION", "request_id": "req-unknown"})
         msg = ws.receive_json()

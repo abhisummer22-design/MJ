@@ -1,4 +1,4 @@
-"""Unit tests for the /chat endpoint."""
+"""Unit tests for the /chat endpoint with database isolation."""
 
 from unittest.mock import AsyncMock, patch
 
@@ -15,6 +15,7 @@ def test_chat_success_returns_assistant_message() -> None:
     settings = Settings(
         APP_NAME="MJ-Chat-Test",
         APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
         AI_BASE_URL="http://ai.local/v1",
         AI_MODEL="qwen3:14b",
     )
@@ -54,7 +55,12 @@ def test_chat_empty_text_returns_400_or_422(client: TestClient) -> None:
 
 def test_chat_ai_unreachable_returns_503() -> None:
     """Validate POST /chat maps unreachable AI endpoint to 503 error JSON."""
-    settings = Settings(APP_NAME="MJ-Test", APP_ENV="test", AI_BASE_URL="http://ai.local/v1")
+    settings = Settings(
+        APP_NAME="MJ-Test",
+        APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
+        AI_BASE_URL="http://ai.local/v1",
+    )
     app = create_app(settings=settings)
 
     with patch(
@@ -73,7 +79,12 @@ def test_chat_ai_unreachable_returns_503() -> None:
 
 def test_chat_ai_auth_failure_returns_401() -> None:
     """Validate POST /chat maps auth failure to 401 error JSON."""
-    settings = Settings(APP_NAME="MJ-Test", APP_ENV="test", AI_BASE_URL="http://ai.local/v1")
+    settings = Settings(
+        APP_NAME="MJ-Test",
+        APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
+        AI_BASE_URL="http://ai.local/v1",
+    )
     app = create_app(settings=settings)
 
     with patch(

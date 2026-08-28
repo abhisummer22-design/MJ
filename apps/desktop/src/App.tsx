@@ -24,9 +24,7 @@ export function App() {
       api
         .getConversationHistory("default-session")
         .then((history) => {
-          if (history && history.length > 0) {
-            loadMessages(history);
-          }
+          loadMessages(history || []);
         })
         .catch(() => {
           // Ignore background history fetch errors

@@ -1,4 +1,4 @@
-"""Global pytest configuration and fixtures."""
+"""Global pytest configuration and fixtures with complete database isolation."""
 
 from collections.abc import Generator
 
@@ -11,13 +11,14 @@ from mj.main import create_app
 
 @pytest.fixture
 def test_settings() -> Settings:
-    """Provide a predictable test settings instance."""
+    """Provide a predictable, isolated test settings instance."""
     return Settings(
         APP_NAME="MJ-Test",
         APP_ENV="test",
         APP_HOST="127.0.0.1",
         APP_PORT=8765,
         LOG_LEVEL="DEBUG",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
         AI_BASE_URL=None,
         AI_API_KEY=None,
     )

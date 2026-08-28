@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     AI_MODEL: str | None = Field(default=None, description="Default model identifier")
     AI_TIMEOUT: int = Field(default=30, description="Request timeout in seconds")
     AI_MAX_RETRIES: int = Field(default=2, description="Maximum retry attempts for AI requests")
+
+    @model_validator(mode="after")
+    def isolate_test_database(self) -> "Settings":
+        """Enforce in-memory database isolation when running in test environment."""
+        if self.APP_ENV == "test" and self.DATABASE_URL == "sqlite+aiosqlite:///./data/mj.db":
+            self.DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+        return self
 
     @property
     def is_ai_configured(self) -> bool:

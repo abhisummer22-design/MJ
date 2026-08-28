@@ -1,4 +1,4 @@
-"""Integration tests for application lifecycle and full request round-trips."""
+"""Integration tests for application lifecycle and full request round-trips with database isolation."""
 
 from fastapi.testclient import TestClient
 
@@ -14,6 +14,7 @@ def test_full_application_lifecycle_roundtrip() -> None:
         APP_HOST="127.0.0.1",
         APP_PORT=8765,
         LOG_LEVEL="DEBUG",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
     )
     app = create_app(settings=settings)
 
