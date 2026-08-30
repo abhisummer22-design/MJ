@@ -48,7 +48,7 @@ class TurnTracker:
         lower = text.lower().strip()
 
         # 1. Check for User Correction ("Nahi, Edge kholo", "No, open Notepad instead")
-        is_correction = any(marker in lower for marker in CORRECTION_MARKERS)
+        is_correction = any(re.search(r"\b" + re.escape(marker) + r"\b", lower) for marker in CORRECTION_MARKERS)
 
         # 2. Extract Application Mentions
         found_app: str | None = None

@@ -4,6 +4,7 @@
 
 import { useEffect, useCallback } from "react";
 import { api } from "../services/api";
+import { initSessionAuth } from "../services/auth";
 import { useChatStore } from "../state/chatStore";
 
 export function useBackendStatus(pollIntervalMs: number = 5000) {
@@ -16,6 +17,7 @@ export function useBackendStatus(pollIntervalMs: number = 5000) {
 
   const checkStatus = useCallback(async () => {
     try {
+      await initSessionAuth();
       // 1. Check health
       const health = await api.getHealth();
       if (health.status !== "ok") {

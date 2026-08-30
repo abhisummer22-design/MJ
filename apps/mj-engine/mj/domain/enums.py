@@ -43,6 +43,17 @@ class RiskLevel(str, Enum):
     HIGH = "HIGH"
 
 
+class SideEffectType(str, Enum):
+    """Classification of action side-effects."""
+
+    NO_SIDE_EFFECT = "NO_SIDE_EFFECT"
+    READ_ONLY = "READ_ONLY"
+    REVERSIBLE_SIDE_EFFECT = "REVERSIBLE_SIDE_EFFECT"
+    IRREVERSIBLE_SIDE_EFFECT = "IRREVERSIBLE_SIDE_EFFECT"
+    EXTERNAL_COMMUNICATION = "EXTERNAL_COMMUNICATION"
+    UNKNOWN = "UNKNOWN"
+
+
 class ToolStatus(str, Enum):
     """Execution status of a tool invocation."""
 
@@ -62,6 +73,11 @@ class VerificationStatus(str, Enum):
     VERIFIED = "VERIFIED"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
+    TIMEOUT = "TIMEOUT"
+    CANCELLED = "CANCELLED"
+    PARTIAL = "PARTIAL"
+    UNSUPPORTED = "UNSUPPORTED"
+    STALE = "STALE"
 
 
 class TaskStatus(str, Enum):

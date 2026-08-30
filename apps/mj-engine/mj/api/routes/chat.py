@@ -7,12 +7,19 @@ from pydantic import BaseModel, Field
 
 from mj.ai import get_ai_provider
 from mj.ai.base import AIProvider, AIRequest, ChatMessagePayload
+from mj.ai.prompt import build_chat_messages
+from mj.ai.response_guard import is_truncated, sanitize_ai_text
+from mj.context import get_context_manager
 from mj.core.config import Settings, get_settings
-from mj.core.errors import InvalidRequestException
+from mj.core.errors import AIInvalidResponseException, InvalidRequestException
+from mj.core.session_logger import log_session_activity
+from mj.entities import get_entity_service
 from mj.nlp import get_nlp_service
 from mj.persistence.database import get_db_manager
+from mj.security.auth import require_auth
+from mj.working_context import get_working_context_manager
 
-router = APIRouter(tags=["chat"])
+router = APIRouter(tags=["chat"], dependencies=[Depends(require_auth)])
 
 
 def get_current_settings(request: Request) -> Settings:
@@ -40,6 +47,10 @@ class ChatResponse(BaseModel):
     message: ChatMessageResponse
     model: str = Field(..., description="Model identifier used for generation")
     finish_reason: str | None = Field(default=None, description="Generation finish reason")
+    truncated: bool = Field(
+        default=False,
+        description="True when the provider stopped generation at the token budget",
+    )
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -56,6 +67,35 @@ async def post_chat(
     session_id = payload.session_id or "default-session"
     normalized_input = nlp_service.normalize(raw_text=payload.text, session_id=session_id)
     user_text = normalized_input.normalized_text
+
+    log_session_activity(
+        session_id=session_id,
+        event="CHAT_MESSAGE_RECEIVED",
+        details=f"input_type={payload.input_type} text_len={len(user_text)}",
+    )
+
+    # 2. Conversational Context & Reference Tracking (Step 1.3)
+    context_manager = get_context_manager()
+    conv_context, references = context_manager.record_user_turn(
+        session_id=session_id,
+        normalized_input=normalized_input,
+    )
+
+    # 3. Entity Extraction & Resolution (Step 1.4)
+    entity_service = get_entity_service()
+    resolved_request = entity_service.resolve_request(
+        normalized_input=normalized_input,
+        context=conv_context,
+        references=references,
+    )
+
+    # 4. Short-Term Working Context Synthesis (Step 1.5)
+    working_context_manager = get_working_context_manager()
+    working_context_manager.update(
+        session_id=session_id,
+        resolved_request=resolved_request,
+        conversation_context=conv_context,
+    )
 
     db_manager = get_db_manager(settings)
 
@@ -82,28 +122,59 @@ async def post_chat(
             },
         )
 
-        # Hydrate bounded recent history (last 10 messages)
-        raw_history = await service.get_conversation_history(conversation_id=conv_id, limit=10)
+        # Hydrate the most recent turns, ending with the message just received
+        raw_history = await service.get_recent_conversation_history(
+            conversation_id=conv_id,
+            limit=settings.AI_HISTORY_LIMIT,
+        )
 
     # Transaction 1 is fully committed & closed before AI network call
 
-    # Build AI context messages from bounded history
-    messages_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
-    if not messages_payload:
-        messages_payload = [ChatMessagePayload(role="user", content=user_text)]
+    # 5. Route Execution through AgentController
+    from mj.agent.controller import get_default_agent_controller
+    from mj.agent.models import AgentStatus
 
-    provider: AIProvider = get_ai_provider(settings)
-    ai_req = AIRequest(
-        model=settings.AI_MODEL or "qwen3:14b",
-        messages=messages_payload,
-        temperature=0.7,
-        stream=False,
+    agent_controller = get_default_agent_controller()
+    agent_result = await agent_controller.handle_user_request(
+        user_input=user_text,
+        session_id=session_id,
+        conversation_id=conv_id,
+        normalized_input=normalized_input,
+        resolved_request=resolved_request,
+        conversation_context=conv_context,
+        working_context=working_context_manager.get(session_id),
     )
 
-    # ==========================================
-    # Remote / Self-Hosted AI Generation (Zero open DB connection)
-    # ==========================================
-    ai_res = await provider.generate(ai_req)
+    assistant_text: str = ""
+    finish_reason: str | None = "stop"
+
+    if agent_result.status == AgentStatus.COMPLETED and not agent_result.task_id:
+        # Conversational / informational request: generate through LLM provider
+        history_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
+        messages_payload = build_chat_messages(history_payload, fallback_user_text=user_text)
+
+        provider: AIProvider = get_ai_provider(settings)
+        ai_req = AIRequest(
+            model=settings.AI_MODEL or "qwen3:14b",
+            messages=messages_payload,
+            temperature=0.7,
+            max_tokens=settings.AI_MAX_TOKENS,
+            stream=False,
+        )
+        ai_res = await provider.generate(ai_req)
+        assistant_text = sanitize_ai_text(ai_res.content)
+        if not assistant_text:
+            raise AIInvalidResponseException("AI provider returned no usable content for this request.")
+        finish_reason = ai_res.finish_reason
+    elif agent_result.status == AgentStatus.WAITING_CONFIRMATION:
+        assistant_text = f"Action requires your confirmation: {agent_result.summary}"
+    elif agent_result.status in (AgentStatus.ABORTED, AgentStatus.FAILED):
+        assistant_text = f"Action stopped: {agent_result.summary}"
+    else:
+        assistant_text = agent_result.summary
+
+    if not assistant_text:
+        assistant_text = "I processed your request."
 
     # ==========================================
     # Transaction 2: Persist Assistant Message
@@ -115,14 +186,19 @@ async def post_chat(
         await service.append_message(
             conversation_id=conv_id,
             role="assistant",
-            content=ai_res.content,
+            content=assistant_text,
         )
+
+    # Record assistant turn in memory contexts
+    context_manager.record_assistant_turn(session_id=session_id, assistant_text=assistant_text)
+    working_context_manager.record_assistant_response(session_id=session_id, assistant_text=assistant_text)
 
     return ChatResponse(
         message=ChatMessageResponse(
             role="assistant",
-            content=ai_res.content,
+            content=assistant_text,
         ),
-        model=ai_res.model,
-        finish_reason=ai_res.finish_reason,
+        model=settings.AI_MODEL or "qwen3:14b",
+        finish_reason=finish_reason,
+        truncated=is_truncated(finish_reason),
     )

@@ -26,10 +26,12 @@ def test_settings() -> Settings:
 
 @pytest.fixture
 def client(test_settings: Settings) -> Generator[TestClient, None, None]:
-    """Provide a TestClient instance with test settings."""
+    """Provide a TestClient instance with test settings and valid session token."""
     app = create_app(settings=test_settings)
     # Clear cache before yielding
     get_settings.cache_clear()
-    with TestClient(app, raise_server_exceptions=False) as c:
+    token_mgr = getattr(app.state, "token_manager", None)
+    headers = {"X-MJ-Token": token_mgr.token} if token_mgr else {}
+    with TestClient(app, headers=headers, raise_server_exceptions=False) as c:
         yield c
     get_settings.cache_clear()

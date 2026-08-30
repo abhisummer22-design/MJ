@@ -7,10 +7,12 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mj.core.session_logger import log_session_activity
 from mj.persistence.database import get_db_session
 from mj.persistence.service import PersistenceService
+from mj.security.auth import require_auth
 
-router = APIRouter(prefix="/sessions", tags=["sessions"])
+router = APIRouter(prefix="/sessions", tags=["sessions"], dependencies=[Depends(require_auth)])
 
 
 class MessageHistoryItem(BaseModel):
@@ -39,6 +41,12 @@ async def get_session_history(
     """Retrieve chronological conversation history for a given session."""
     service = PersistenceService(db)
     active_conv, messages = await service.get_session_messages(session_id=session_id, limit=limit, ascending=True)
+
+    log_session_activity(
+        session_id=session_id,
+        event="HISTORY_REQUEST",
+        details=f"messages_count={len(messages)} conv_id={active_conv.id if active_conv else 'none'}",
+    )
 
     if not active_conv:
         return SessionHistoryResponse(

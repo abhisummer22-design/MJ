@@ -33,7 +33,7 @@ def test_chat_success_returns_assistant_message() -> None:
     ) as mock_generate:
         mock_generate.return_value = mock_ai_response
 
-        with TestClient(app) as client:
+        with TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as client:
             resp = client.post(
                 "/chat",
                 json={"text": "Hello MJ", "session_id": "test-sess", "input_type": "text"},
@@ -69,7 +69,7 @@ def test_chat_ai_unreachable_returns_503() -> None:
     ) as mock_gen:
         mock_gen.side_effect = AIEndpointUnreachableException("AI endpoint is unreachable. Ensure Tailscale is active.")
 
-        with TestClient(app) as client:
+        with TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as client:
             resp = client.post("/chat", json={"text": "Hello MJ"})
             assert resp.status_code == 503
             data = resp.json()
@@ -93,7 +93,7 @@ def test_chat_ai_auth_failure_returns_401() -> None:
     ) as mock_gen:
         mock_gen.side_effect = AIAuthException("Invalid API key")
 
-        with TestClient(app) as client:
+        with TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as client:
             resp = client.post("/chat", json={"text": "Hello MJ"})
             assert resp.status_code == 401
             data = resp.json()

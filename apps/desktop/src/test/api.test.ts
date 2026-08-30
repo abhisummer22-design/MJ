@@ -137,4 +137,25 @@ describe("ApiClient", () => {
       "AI endpoint is unreachable. Verify Tailscale."
     );
   });
+
+  it("injects X-MJ-Token header when session token is configured", async () => {
+    client.setSessionToken("test-ephemeral-session-token");
+    expect(client.getSessionToken()).toBe("test-ephemeral-session-token");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: "ready" }),
+    } as Response);
+
+    await client.getStatus();
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:8765/status",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "X-MJ-Token": "test-ephemeral-session-token",
+        }),
+      })
+    );
+  });
 });

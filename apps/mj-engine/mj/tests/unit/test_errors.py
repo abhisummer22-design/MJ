@@ -36,7 +36,7 @@ def test_custom_mj_exception_handler() -> None:
     app = create_app(settings=settings)
     app.include_router(test_router)
 
-    with TestClient(app) as test_client:
+    with TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as test_client:
         # Test 400 InvalidRequest
         res1 = test_client.get("/test-invalid", headers={"X-Request-ID": "trace-400"})
         assert res1.status_code == 400

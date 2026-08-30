@@ -15,14 +15,19 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from mj.api.routes.chat import router as chat_router
+from mj.api.routes.confirmations import router as confirmations_router
 from mj.api.routes.health import router as health_router
 from mj.api.routes.sessions import router as sessions_router
 from mj.api.routes.status import router as status_router
+from mj.api.routes.system import router as system_router
+from mj.api.routes.web import router as web_router
 from mj.api.routes.ws import router as ws_router
 from mj.core.config import Settings, get_settings
 from mj.core.errors import ErrorDetail, ErrorResponse, MJEngineException
 from mj.core.logging import get_logger, request_id_ctx, setup_logging
+from mj.core.session_logger import setup_session_logger
 from mj.persistence import close_database, init_database
+from mj.security.auth import SessionTokenManager, get_global_token_manager
 
 logger = get_logger("mj.engine")
 
@@ -69,10 +74,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycles."""
     settings: Settings = getattr(app.state, "settings", None) or get_settings()
     setup_logging(settings.LOG_LEVEL)
+    setup_session_logger(settings.SESSION_LOG_PATH)
+
+    # Initialize Session Security Token
+    token_mgr: SessionTokenManager = getattr(app.state, "token_manager", None) or get_global_token_manager(settings)
+    token_file = token_mgr.write_token_file(settings.SESSION_TOKEN_PATH)
 
     logger.info("========================================")
     logger.info("Starting %s Engine (%s environment)", settings.APP_NAME, settings.APP_ENV)
     logger.info("Host: %s:%d | Log level: %s", settings.APP_HOST, settings.APP_PORT, settings.LOG_LEVEL)
+    logger.info("Session Log: %s", settings.SESSION_LOG_PATH)
+    logger.info("Auth Required: %s", settings.REQUIRE_AUTH)
+    logger.info("Auth Token File: %s", token_file)
     logger.info("AI Configured: %s", settings.is_ai_configured)
     logger.info("Database: %s", settings.DATABASE_URL.split("@")[-1])  # Log safe DB location
     logger.info("========================================")
@@ -83,8 +96,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Yield control to running application
     yield
 
-    # Clean shutdown & DB disposal
+    # Clean shutdown: DB disposal & token cleanup
     await close_database()
+    token_mgr.cleanup_token_file()
     logger.info("Shutting down %s Engine... Cleanup complete.", settings.APP_NAME)
 
 
@@ -100,8 +114,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Attach settings to application state
+    # Attach settings and session token manager to application state
     app.state.settings = app_settings
+    token_mgr = SessionTokenManager(
+        token=app_settings.SESSION_TOKEN,
+        token_file_path=app_settings.SESSION_TOKEN_PATH,
+    )
+    app.state.token_manager = token_mgr
 
     # 1. Request Correlation & Logging Middleware
     app.add_middleware(RequestCorrelationMiddleware)
@@ -183,13 +202,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "docs_url": "/docs",
             "health_url": "/health",
             "status_url": "/status",
+            "system_status_url": "/system/status",
         }
 
     # 4. Register API Routers
     app.include_router(health_router)
     app.include_router(status_router)
+    app.include_router(system_router)
+    app.include_router(web_router)
     app.include_router(chat_router)
     app.include_router(sessions_router)
+    app.include_router(confirmations_router)
     app.include_router(ws_router)
 
     return app

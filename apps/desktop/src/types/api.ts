@@ -12,6 +12,8 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   isStreaming?: boolean;
+  /** Set when the provider stopped generating at the token budget, so the text ends mid-answer. */
+  truncated?: boolean;
 }
 
 export interface BackendHealthResponse {
@@ -40,6 +42,7 @@ export interface ChatResponsePayload {
   };
   model: string;
   finish_reason?: string | null;
+  truncated?: boolean;
 }
 
 export interface MessageHistoryItem {
@@ -99,6 +102,65 @@ export interface WSTextDeltaMessage {
 export interface WSResponseCompleteMessage {
   type: "RESPONSE_COMPLETE";
   request_id: string;
+  truncated?: boolean;
+}
+
+export interface ConfirmationItem {
+  confirmation_id: string;
+  task_id?: string | null;
+  step_id?: string | null;
+  tool_name: string;
+  risk_level: string;
+  title: string;
+  description: string;
+  target: string;
+  arguments_summary?: Record<string, any>;
+  status: string;
+  created_at: string;
+  expires_at?: string | null;
+}
+
+export interface WSConfirmationRequestedMessage {
+  type: "CONFIRMATION_REQUESTED" | "CONFIRMATION_REQUIRED";
+  confirmation_id: string;
+  task_id?: string | null;
+  step_id?: string | null;
+  tool_name: string;
+  risk_level: string;
+  title?: string;
+  description?: string;
+  target?: string;
+  reason?: string;
+  arguments_summary?: Record<string, any>;
+  status?: string;
+  created_at?: string;
+}
+
+export interface WSConfirmationResolvedMessage {
+  type: "CONFIRMATION_RESOLVED";
+  confirmation_id: string;
+  status: string;
+  resolved_by?: string | null;
+}
+
+export interface WSAgentEventMessage {
+  type:
+    | "AGENT_STARTED"
+    | "INTENT_DETECTED"
+    | "TOOL_STARTED"
+    | "TOOL_RESULT"
+    | "TOOL_FAILED"
+    | "VERIFYING"
+    | "AGENT_COMPLETED"
+    | "AGENT_ABORTED"
+    | "AGENT_WAITING_CONFIRMATION";
+  agent_run_id?: string;
+  task_id?: string;
+  step_id?: string;
+  tool_name?: string;
+  summary?: string;
+  reason?: string;
+  [key: string]: any;
 }
 
 export interface WSErrorMessage {
@@ -114,4 +176,7 @@ export type WSServerMessage =
   | WSResponseStartMessage
   | WSTextDeltaMessage
   | WSResponseCompleteMessage
+  | WSConfirmationRequestedMessage
+  | WSConfirmationResolvedMessage
+  | WSAgentEventMessage
   | WSErrorMessage;

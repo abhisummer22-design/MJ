@@ -1,0 +1,676 @@
+"""AgentController coordinating the complete Phase 1 intelligence, routing, and execution pipeline."""
+
+import asyncio
+import logging
+import uuid
+from typing import Any
+
+from mj.agent.errors import DuplicateRunError
+from mj.agent.events import emit_agent_event
+from mj.agent.loop import AgentLoop
+from mj.agent.models import AgentResult, AgentState, AgentStatus
+from mj.agent.policy import AgentPolicyConfig
+from mj.context import ContextManager
+from mj.decision.models import RouteType, TargetCapability
+from mj.decision.router import DecisionRouter
+from mj.domain.enums import DecisionType
+from mj.domain.task import Task, TaskStep
+from mj.domain.tool import ToolCall
+from mj.entities import EntityService
+from mj.execution.dispatcher import ToolDispatcher
+from mj.execution.models import ExecutionContext
+from mj.execution.orchestrator import ActionOrchestrator
+from mj.memory.manager import MemoryManager
+from mj.nlp.service import NLPService
+from mj.reasoning.engine import ReasoningEngine
+from mj.reasoning.models import ReasoningInput
+from mj.recovery.engine import RecoveryEngine
+from mj.security.evaluator import PermissionEngine
+from mj.tools.registry import ToolRegistry, get_default_tool_registry
+from mj.tools.web.browser.goal_planner import BrowserGoalPlanner
+from mj.tools.web.browser.planner_models import PlanStatus
+from mj.verification.engine import VerificationEngine
+from mj.working_context import WorkingContextManager
+
+logger = logging.getLogger("mj.agent.controller")
+
+
+class AgentController:
+    """Master controller connecting NLP, Context, Entities, Memory, Reasoning, Routing, and Execution."""
+
+    def __init__(
+        self,
+        nlp_service: NLPService | None = None,
+        context_manager: ContextManager | None = None,
+        working_context_manager: WorkingContextManager | None = None,
+        entity_service: EntityService | None = None,
+        memory_manager: MemoryManager | None = None,
+        reasoning_engine: ReasoningEngine | None = None,
+        decision_router: DecisionRouter | None = None,
+        permission_engine: PermissionEngine | None = None,
+        orchestrator: ActionOrchestrator | None = None,
+        verification_engine: VerificationEngine | None = None,
+        recovery_engine: RecoveryEngine | None = None,
+        tool_registry: ToolRegistry | None = None,
+        browser_planner: BrowserGoalPlanner | None = None,
+        policy_config: AgentPolicyConfig | None = None,
+    ) -> None:
+        self.tool_registry = tool_registry or get_default_tool_registry()
+        self.nlp_service = nlp_service or NLPService()
+        self.context_manager = context_manager or ContextManager()
+        self.working_context_manager = working_context_manager or WorkingContextManager()
+        self.entity_service = entity_service or EntityService()
+        self.memory_manager = memory_manager or MemoryManager()
+        self.reasoning_engine = reasoning_engine or ReasoningEngine()
+        self.decision_router = decision_router or DecisionRouter()
+        self.permission_engine = permission_engine or PermissionEngine()
+        self.verification_engine = verification_engine or VerificationEngine()
+        self.recovery_engine = recovery_engine or RecoveryEngine(registry=self.tool_registry)
+        self.browser_planner = browser_planner or BrowserGoalPlanner(registry=self.tool_registry)
+        self.orchestrator = orchestrator or ActionOrchestrator(
+            dispatcher=ToolDispatcher(registry=self.tool_registry),
+            permission_engine=self.permission_engine,
+            registry=self.tool_registry,
+        )
+        self.config = policy_config or AgentPolicyConfig()
+        self.loop = AgentLoop(
+            orchestrator=self.orchestrator,
+            permission_engine=self.permission_engine,
+            verification_engine=self.verification_engine,
+            recovery_engine=self.recovery_engine,
+            policy_config=self.config,
+        )
+        self._active_sessions: set[str] = set()
+
+    async def handle_user_request(
+        self,
+        user_input: str,
+        session_id: str = "default-session",
+        request_id: str | None = None,
+        conversation_id: str | None = None,
+        normalized_input: Any | None = None,
+        resolved_request: Any | None = None,
+        conversation_context: Any | None = None,
+        working_context: Any | None = None,
+    ) -> AgentResult:
+        """Process user input end-to-end through the continuous agent lifecycle."""
+        # 1. State Initialization & Deduplication
+        if session_id in self._active_sessions:
+            raise DuplicateRunError(f"Session '{session_id}' already has an active agent run.")
+
+        self._active_sessions.add(session_id)
+        run_id = f"run_{uuid.uuid4().hex[:8]}"
+        req_id = request_id or f"req_{uuid.uuid4().hex[:8]}"
+
+        state = AgentState(
+            agent_run_id=run_id,
+            request_id=req_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            user_request=user_input,
+            status=AgentStatus.RECEIVING_INPUT,
+        )
+
+        await emit_agent_event(
+            "AGENT_STARTED",
+            {
+                "agent_run_id": run_id,
+                "session_id": session_id,
+                "request_id": req_id,
+            },
+        )
+
+        try:
+            return await asyncio.wait_for(
+                self._execute_pipeline(
+                    user_input,
+                    state,
+                    session_id,
+                    conversation_id,
+                    normalized_input=normalized_input,
+                    resolved_request=resolved_request,
+                    conversation_context=conversation_context,
+                    working_context=working_context,
+                ),
+                timeout=self.config.AGENT_RUN_TIMEOUT_SECONDS,
+            )
+        finally:
+            self._active_sessions.discard(session_id)
+
+    async def _execute_pipeline(
+        self,
+        user_input: str,
+        state: AgentState,
+        session_id: str,
+        conversation_id: str | None,
+        normalized_input: Any | None = None,
+        resolved_request: Any | None = None,
+        conversation_context: Any | None = None,
+        working_context: Any | None = None,
+    ) -> AgentResult:
+        """Internal pipeline execution within the timeout boundary."""
+        # 2. NLP Normalization
+        state.status = AgentStatus.UNDERSTANDING
+        if normalized_input is None:
+            normalized_input = self.nlp_service.normalize(
+                raw_text=user_input,
+                request_id=state.request_id,
+                session_id=session_id,
+                conversation_id=conversation_id,
+            )
+
+        # 3. Context & Entity Resolution
+        if conversation_context is None:
+            conv_ctx, references = self.context_manager.record_user_turn(
+                session_id=session_id,
+                normalized_input=normalized_input,
+            )
+        else:
+            conv_ctx = conversation_context
+            references = []
+
+        if resolved_request is None:
+            resolved_req = self.entity_service.resolve_request(
+                normalized_input=normalized_input,
+                context=conv_ctx,
+                references=references,
+            )
+        else:
+            resolved_req = resolved_request
+
+        if working_context is None:
+            working_ctx = self.working_context_manager.update(
+                session_id=session_id,
+                resolved_request=resolved_req,
+                conversation_context=conv_ctx,
+            )
+        else:
+            working_ctx = working_context
+
+        # 4. Reasoning Engine
+        state.status = AgentStatus.REASONING
+        reasoning_input = ReasoningInput(
+            normalized_input=normalized_input,
+            working_context=working_ctx,
+            resolved_request=resolved_req,
+        )
+        reasoning_decision = await self.reasoning_engine.reason(reasoning_input)
+
+        # 5. Decision Routing
+        state.status = AgentStatus.DECIDING
+        route_decision = self.decision_router.route(reasoning_decision, reasoning_input)
+
+        await emit_agent_event(
+            "INTENT_DETECTED",
+            {
+                "agent_run_id": state.agent_run_id,
+                "session_id": session_id,
+                "request_id": state.request_id,
+                "route_type": route_decision.route_type.value,
+                "target_capability": route_decision.target_capability.value if route_decision.target_capability else None,
+                "reason": route_decision.reason,
+            },
+        )
+
+        # Handle Immediate Responses (No Task Execution Needed)
+        if route_decision.route_type in (RouteType.DIRECT_RESPONSE, RouteType.MEMORY_RESPONSE):
+            state.status = AgentStatus.COMPLETED
+            summary = route_decision.goal or "Direct response generated."
+            self.working_context_manager.record_assistant_response(session_id, summary)
+            await emit_agent_event("AGENT_COMPLETED", {"agent_run_id": state.agent_run_id, "summary": summary})
+            return AgentResult(
+                status=AgentStatus.COMPLETED,
+                summary=summary,
+            )
+
+        if route_decision.route_type == RouteType.SAFE_REFUSAL:
+            state.status = AgentStatus.ABORTED
+            await emit_agent_event(
+                "AGENT_ABORTED", {"agent_run_id": state.agent_run_id, "reason": "Refused unsafe action"}
+            )
+            return AgentResult(
+                status=AgentStatus.ABORTED,
+                summary=route_decision.goal or "Action refused for safety.",
+                error="SAFE_REFUSAL",
+            )
+
+        if route_decision.route_type == RouteType.CLARIFICATION:
+            state.status = AgentStatus.WAITING_USER
+            await emit_agent_event(
+                "AGENT_WAITING_USER", {"agent_run_id": state.agent_run_id, "reason": route_decision.reason}
+            )
+            return AgentResult(
+                status=AgentStatus.WAITING_USER,
+                user_action_required=True,
+                summary=route_decision.reason,
+            )
+
+        # 6. Task Planning & Step Assembly
+        state.status = AgentStatus.PLANNING
+        task_id = f"task_{uuid.uuid4().hex[:8]}"
+        state.task_id = task_id
+
+        # Multi-Step Browser Goal Planning (Phase 2.18)
+        if self.tool_registry.get("browser.open") and (
+            route_decision.route_type == RouteType.BROWSER_ACTION
+            or route_decision.target_capability == TargetCapability.BROWSER
+            or "youtube" in user_input.lower()
+        ):
+            plan = self.browser_planner.create_plan(goal=user_input, session_id=session_id)
+            exec_context = ExecutionContext(
+                request_id=state.request_id,
+                session_id=state.session_id,
+                conversation_id=state.conversation_id,
+                task_id=task_id,
+            )
+            executed_plan = await self.browser_planner.execute_plan(plan, exec_context)
+            if executed_plan.status == PlanStatus.COMPLETED:
+                state.status = AgentStatus.COMPLETED
+                self.working_context_manager.record_assistant_response(session_id, executed_plan.summary)
+                await emit_agent_event("AGENT_COMPLETED", {"agent_run_id": state.agent_run_id, "summary": executed_plan.summary})
+                return AgentResult(
+                    status=AgentStatus.COMPLETED,
+                    task_id=task_id,
+                    summary=executed_plan.summary,
+                    metadata={"plan_id": executed_plan.plan_id, "steps_count": len(executed_plan.steps)},
+                )
+            else:
+                state.status = AgentStatus.FAILED
+                err_msg = executed_plan.error or "Browser plan execution failed."
+                await emit_agent_event("AGENT_FAILED", {"agent_run_id": state.agent_run_id, "error": err_msg})
+                return AgentResult(
+                    status=AgentStatus.FAILED,
+                    task_id=task_id,
+                    summary=f"Failed to complete browser goal: {err_msg}",
+                    error=err_msg,
+                )
+
+        # Standard Tool Execution Flow
+        tool_name, tool_args = self._resolve_tool_and_args(route_decision, resolved_req, user_input)
+        if tool_name is None:
+            # No registered capability matched this request. Say so honestly instead of
+            # falling back to an unrelated tool and reporting a fabricated success.
+            summary = "I'm not sure what specific action to take here - could you be more specific (which app, file, or folder)?"
+            state.status = AgentStatus.COMPLETED
+            self.working_context_manager.record_assistant_response(session_id, summary)
+            await emit_agent_event("AGENT_COMPLETED", {"agent_run_id": state.agent_run_id, "summary": summary})
+            return AgentResult(status=AgentStatus.COMPLETED, task_id=task_id, summary=summary)
+
+        call = ToolCall(
+            call_id=f"call_{uuid.uuid4().hex[:8]}",
+            tool_name=tool_name,
+            arguments=tool_args,
+            task_id=task_id,
+            step_id="step_1",
+        )
+        step = TaskStep(
+            step_id="step_1",
+            task_id=task_id,
+            sequence=0,
+            description=f"Execute {tool_name}",
+            tool_call=call,
+        )
+        task = Task(
+            task_id=task_id,
+            user_request=user_input,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            steps=[step],
+        )
+
+        exec_context = ExecutionContext(
+            request_id=state.request_id,
+            session_id=state.session_id,
+            conversation_id=state.conversation_id,
+            task_id=task_id,
+        )
+
+        # 7. Run Agent Execution Loop
+        result = await self.loop.run_task(task, state, exec_context)
+
+        # Update working context if completed
+        if result.status == AgentStatus.COMPLETED:
+            summary = result.summary
+            if step.tool_call and step.tool_call.tool_name == "web.search" and step.tool_result and step.tool_result.data:
+                data = step.tool_result.data
+                results = data.get("results", [])
+                if results:
+                    top_items = [f"- [{r.get('title', '')}]({r.get('url', '')}): {r.get('snippet', '')}" for r in results[:3]]
+                    summary = f"Found {len(results)} web search results for '{data.get('query')}':\n" + "\n".join(top_items)
+            self.working_context_manager.record_assistant_response(session_id, summary)
+            result.summary = summary
+
+        return result
+
+    def _resolve_tool_and_args(self, route, resolved_req, text: str) -> tuple[str | None, dict[str, Any]]:
+        """Map RouteDecision and extracted entities into registered tool call specification."""
+        # 0. Web Search (Phase 2.15)
+        if (
+            route.target_capability == TargetCapability.WEB_SEARCH
+            or route.route_type == RouteType.WEB_SEARCH
+            or (hasattr(route, "source_decision") and route.source_decision == DecisionType.WEB_SEARCH)
+            or "google par" in text.lower()
+            or "web par" in text.lower()
+            or "online search" in text.lower()
+            or "latest news" in text.lower()
+            or "ai news" in text.lower()
+            or "official docs" in text.lower()
+        ):
+            import re
+            clean_query = text
+            # Strip common command words and query wrappers
+            clean_query = re.sub(
+                r"\b(?:google\s+(?:par|pe)?|web\s+(?:par|pe)?|online|internet\s+(?:par|pe)?|search\s+karo|search\s+kar\s+do|search|dhundho|khojo|batao|kholo|ke\s+baare\s+mein|bataiye|please|karo|do)\b",
+                "",
+                clean_query,
+                flags=re.IGNORECASE,
+            ).strip().strip("'\"`")
+            if not clean_query:
+                clean_query = text.strip()
+            return "web.search", {"query": clean_query, "max_results": 5}
+
+        # 1. System Open Application
+        if (
+            route.target_capability == TargetCapability.APPLICATION_CONTROL
+            or "open" in text.lower()
+            or "kholo" in text.lower()
+        ):
+            # Check resolved entities first
+            app_target = "Notepad"
+            if resolved_req and resolved_req.entities:
+                for ent in resolved_req.entities:
+                    if ent.normalized_value:
+                        app_target = str(ent.normalized_value)
+                        break
+            return "system.open_application", {"application": app_target}
+
+        # 2. System Search Files & Folders
+        if (
+            "dhundho" in text.lower()
+            or "search" in text.lower()
+            or "find" in text.lower()
+            or "khojo" in text.lower()
+            or "kahan hai" in text.lower()
+        ):
+            search_query = "report.pdf"
+            search_scope = "Downloads"
+            if resolved_req and resolved_req.entities:
+                for ent in resolved_req.entities:
+                    if ent.normalized_value:
+                        search_query = str(ent.normalized_value)
+                        break
+            return "system.search_files", {"query": search_query, "scope": search_scope}
+
+        # 3. Controlled File Operations (Phase 2.12)
+        if (
+            "rename" in text.lower()
+            or "copy" in text.lower()
+            or "move" in text.lower()
+            or "delete" in text.lower()
+            or "naam badlo" in text.lower()
+            or "hatao" in text.lower()
+            or "mitao" in text.lower()
+            or "shift karo" in text.lower()
+        ):
+            text_lower = text.lower()
+            op = "rename"
+            if "delete" in text_lower or "hatao" in text_lower or "mitao" in text_lower:
+                op = "delete"
+            elif "copy" in text_lower or "duplicate" in text_lower:
+                op = "copy"
+            elif "move" in text_lower or "shift" in text_lower:
+                op = "move"
+            elif "rename" in text_lower or "naam" in text_lower or "badlo" in text_lower:
+                op = "rename"
+
+            # Initialize defaults
+            source = None
+            destination = None
+
+            active_obj = None
+            if resolved_req and hasattr(resolved_req, "active_object"):
+                active_obj = getattr(resolved_req, "active_object", None)
+            if not active_obj and resolved_req and hasattr(resolved_req, "entities"):
+                for ent in resolved_req.entities:
+                    if ent.normalized_value:
+                        active_obj = str(ent.normalized_value)
+                        break
+
+            import re
+            # 1. Hindi "X ko Y (mein) [move/copy/rename] karo"
+            if " ko " in text:
+                parts = text.split(" ko ", 1)
+                src_cand = parts[0].strip().strip("'\"`")
+                # Remove leading verbs/words
+                src_cand = re.sub(r"^(?:ye|yeh|this|the|file|folder)\s+", "", src_cand, flags=re.IGNORECASE)
+                source = src_cand.strip()
+
+                rest = parts[1].strip()
+                # Remove trailing action words
+                rest_clean = re.sub(r"\b(?:mein|me|copy|move|rename|shift|badlo|karo|kar\s+do|kar|do|drive)\b", "", rest, flags=re.IGNORECASE).strip().strip("'\"`")
+                if rest_clean:
+                    destination = rest_clean
+            # 2. English "rename/copy/move [file/folder] X to Y"
+            elif re.search(r"\b(?:rename|copy|move)\s+(?:file\s+|folder\s+)?(.+?)\s+(?:to|into|in)\s+(.+)", text, re.IGNORECASE):
+                m = re.search(r"\b(?:rename|copy|move)\s+(?:file\s+|folder\s+)?(.+?)\s+(?:to|into|in)\s+(.+)", text, re.IGNORECASE)
+                if m:
+                    source = m.group(1).strip().strip("'\"`")
+                    destination = m.group(2).strip().strip("'\"`")
+
+            # 3. Quoted substrings
+            elif len(re.findall(r"['\"]([^'\"]+)['\"]", text)) >= 2:
+                q = re.findall(r"['\"]([^'\"]+)['\"]", text)
+                source = q[0].strip()
+                destination = q[1].strip()
+            elif len(re.findall(r"['\"]([^'\"]+)['\"]", text)) == 1:
+                source = re.findall(r"['\"]([^'\"]+)['\"]", text)[0].strip()
+            else:
+                words = re.findall(r"\b([a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]+)\b", text)
+                if len(words) >= 2:
+                    source = words[0]
+                    destination = words[1]
+                elif len(words) == 1:
+                    source = words[0]
+
+            # Context reference resolution (e.g. "isko rename karo", "ye delete karo")
+            if (not source or source.lower() in {"ye", "yeh", "this", "it", "isko", "file", "folder"}) and active_obj:
+                source = str(active_obj)
+
+            if not source:
+                source = "report.txt"
+
+            return "system.file_operations", {
+                "operation": op,
+                "source": source,
+                "destination": destination,
+            }
+
+
+        # 4. System Create Folder
+        if "folder" in text.lower() or "bana" in text.lower() or "create" in text.lower():
+            folder_name = "MJ"
+            if resolved_req and resolved_req.entities:
+                for ent in resolved_req.entities:
+                    if ent.normalized_value:
+                        folder_name = str(ent.normalized_value)
+                        break
+            return "system.create_folder", {"name": folder_name, "path": "Downloads"}
+
+
+        # 4. System Volume Control
+        if (
+            "volume" in text.lower()
+            or "mute" in text.lower()
+            or "unmute" in text.lower()
+            or "awaaz" in text.lower()
+            or "sound" in text.lower()
+        ):
+            action = "get"
+            value = None
+            text_lower = text.lower()
+            if "unmute" in text_lower:
+                action = "unmute"
+            elif "mute" in text_lower:
+                action = "mute"
+            elif "badha" in text_lower or "increase" in text_lower or "up" in text_lower:
+                action = "increase"
+                value = 10.0
+            elif "kam" in text_lower or "decrease" in text_lower or "down" in text_lower or "ghata" in text_lower:
+                action = "decrease"
+                value = 10.0
+            elif "set" in text_lower or "kar do" in text_lower or "percent" in text_lower or "%" in text_lower:
+                action = "set"
+                value = 50.0
+
+            # Extract numeric value if present
+            import re
+            num_match = re.search(r"\b(\d{1,3})\b", text)
+            if num_match:
+                extracted_num = float(num_match.group(1))
+                if action == "get":
+                    action = "set"
+                value = extracted_num
+
+            return "system.volume_control", {"action": action, "value": value}
+
+        # 5. System Brightness Control
+        if "brightness" in text.lower() or "roshni" in text.lower():
+            action = "get"
+            value = None
+            text_lower = text.lower()
+            if "badha" in text_lower or "increase" in text_lower or "up" in text_lower:
+                action = "increase"
+                value = 10.0
+            elif "kam" in text_lower or "decrease" in text_lower or "down" in text_lower or "ghata" in text_lower:
+                action = "decrease"
+                value = 10.0
+            elif "set" in text_lower or "kar do" in text_lower or "percent" in text_lower or "%" in text_lower:
+                action = "set"
+                value = 50.0
+
+            # Extract numeric value if present
+            import re
+            num_match = re.search(r"\b(\d{1,3})\b", text)
+            if num_match:
+                extracted_num = float(num_match.group(1))
+                if action == "get":
+                    action = "set"
+                value = extracted_num
+
+            return "system.brightness_control", {"action": action, "value": value}
+
+        # 6. System Process Monitor (Phase 2.9)
+        if (
+            "process" in text.lower()
+            or "processes" in text.lower()
+            or "running" in text.lower()
+            or "heavy chal" in text.lower()
+            or "kaun use kar raha" in text.lower()
+            or "kaun kha raha" in text.lower()
+        ):
+            text_lower = text.lower()
+            if "cpu" in text_lower or "heavy" in text_lower:
+                return "system.process_monitor", {"action": "top_cpu", "limit": 10}
+            if "ram" in text_lower or "memory" in text_lower:
+                return "system.process_monitor", {"action": "top_memory", "limit": 10}
+            if "kitne" in text_lower or "count" in text_lower or "total" in text_lower:
+                return "system.process_monitor", {"action": "count"}
+            if "chrome" in text_lower:
+                return "system.process_monitor", {"action": "find", "query": "chrome"}
+            return "system.process_monitor", {"action": "list", "limit": 20}
+
+        # 7. System Resource Overview / Task Manager (Phase 2.10)
+        if (
+            "task manager" in text.lower()
+            or "overview" in text.lower()
+            or "status" in text.lower()
+            or "kya chal raha" in text.lower()
+            or "load" in text.lower()
+            or "healthy" in text.lower()
+            or "cpu kitna" in text.lower()
+            or "ram kitni" in text.lower()
+            or "memory kitni" in text.lower()
+        ):
+            text_lower = text.lower()
+            if "cpu" in text_lower and "ram" not in text_lower:
+                return "system.system_overview", {"action": "cpu"}
+            if ("ram" in text_lower or "memory" in text_lower) and "cpu" not in text_lower:
+                return "system.system_overview", {"action": "memory"}
+            if "health" in text_lower or "load" in text_lower:
+                return "system.system_overview", {"action": "health"}
+            return "system.system_overview", {"action": "overview"}
+
+        # 8. Windows Window Control (Phase 2.11)
+        if (
+            "window" in text.lower()
+            or "windows" in text.lower()
+            or "minimize" in text.lower()
+            or "maximize" in text.lower()
+            or "restore" in text.lower()
+            or "focus" in text.lower()
+            or "snap" in text.lower()
+            or "samne lao" in text.lower()
+            or "chhota karo" in text.lower()
+            or "bada karo" in text.lower()
+            or "foreground" in text.lower()
+        ):
+            text_lower = text.lower()
+            action = "focus"
+            target = None
+
+            if "list" in text_lower or "all" in text_lower or "dikhao" in text_lower:
+                return "system.window_control", {"action": "list"}
+            if "active" in text_lower or "current" in text_lower or "foreground" in text_lower:
+                return "system.window_control", {"action": "active"}
+            if "minimize" in text_lower or "chhota" in text_lower or "hide" in text_lower:
+                action = "minimize"
+            elif "maximize" in text_lower or "bada" in text_lower or "full" in text_lower:
+                action = "maximize"
+            elif "restore" in text_lower or "normal" in text_lower:
+                action = "restore"
+            elif "close" in text_lower or "band" in text_lower:
+                action = "close"
+            elif "snap" in text_lower:
+                action = "snap"
+            elif "find" in text_lower or "search" in text_lower:
+                action = "find"
+
+            # Detect target application name if present
+            for app in ["notepad", "chrome", "code", "vscode", "explorer", "calculator", "word", "excel"]:
+                if app in text_lower:
+                    target = app
+                    break
+
+            return "system.window_control", {"action": action, "target": target}
+
+        # 9. System Info
+        if "system" in text.lower() or "info" in text.lower():
+            return "system.get_system_info", {}
+
+        # 10. File Explorer / My Computer / known folders / drives (Phase 2.4).
+        # Anything the reasoning layer already classified as FILESYSTEM that didn't match
+        # search/rename-copy-move/create-folder above is almost always "open a place" -
+        # This PC, a drive, Downloads/Desktop/Documents/etc. Let the location resolver's
+        # own alias matching interpret the raw text; if it truly cannot, the tool raises a
+        # structured error instead of a wrong-but-successful-looking action.
+        if route.target_capability == TargetCapability.FILESYSTEM:
+            return "system.open_system_location", {"target": text}
+
+        # No keyword or capability matched anything the registry can do. Returning a
+        # made-up "system.open_application: Notepad" here used to silently perform an
+        # unrelated action and report success - never fabricate an action; let the caller
+        # fall back to a plain conversational response instead.
+        return None, {}
+
+
+
+_default_agent_controller: AgentController | None = None
+
+
+def get_default_agent_controller() -> AgentController:
+    """Return singleton AgentController instance."""
+    global _default_agent_controller
+    if _default_agent_controller is None:
+        _default_agent_controller = AgentController()
+    return _default_agent_controller
+

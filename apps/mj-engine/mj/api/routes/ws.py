@@ -2,18 +2,25 @@
 
 import json
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError
 
 from mj.ai import get_ai_provider
 from mj.ai.base import AIProvider, AIRequest, ChatMessagePayload
+from mj.ai.prompt import build_chat_messages
+from mj.ai.response_guard import StreamTextFilter, is_truncated, sanitize_ai_text
+from mj.context import get_context_manager
 from mj.core.config import Settings, get_settings
 from mj.core.errors import AIException, InvalidRequestException
 from mj.core.logging import get_logger
+from mj.core.session_logger import log_session_activity
+from mj.entities import get_entity_service
 from mj.nlp import get_nlp_service
 from mj.persistence.database import get_db_manager
+from mj.security.auth import verify_ws_auth
+from mj.working_context import get_working_context_manager
 
 logger = get_logger("mj.ws")
 
@@ -67,6 +74,10 @@ class WSResponseCompleteMessage(BaseModel):
 
     type: Literal["RESPONSE_COMPLETE"] = "RESPONSE_COMPLETE"
     request_id: str
+    truncated: bool = Field(
+        default=False,
+        description="True when the provider stopped generation at the token budget",
+    )
 
 
 class WSErrorDetail(BaseModel):
@@ -95,13 +106,37 @@ async def websocket_chat_endpoint(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> None:
     """Accept WebSocket connections, stream LLM responses in real-time, and persist conversation history."""
+    # Prefer the settings this app instance was created with, matching /chat.
+    settings = getattr(websocket.app.state, "settings", None) or settings
+
+    # Enforce WebSocket authentication
+    if not verify_ws_auth(websocket):
+        logger.warning("Rejected unauthenticated WebSocket connection on /ws")
+        await websocket.close(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Unauthorized: missing or invalid session authentication token",
+        )
+        return
+
     await websocket.accept()
-    logger.info("WebSocket client connected to /ws")
+    logger.info("WebSocket client connected to /ws (authenticated)")
 
     provider: AIProvider = get_ai_provider(settings)
     db_manager = get_db_manager(settings)
     nlp_service = get_nlp_service()
     active_stream: bool = False
+
+    from mj.confirmation.events import register_confirmation_listener, unregister_confirmation_listener
+    from mj.execution.events import register_execution_listener, unregister_execution_listener
+
+    async def ws_event_forwarder(event_dict: dict[str, Any]) -> None:
+        try:
+            await websocket.send_json(event_dict)
+        except Exception:
+            pass
+
+    register_execution_listener(ws_event_forwarder)
+    register_confirmation_listener(ws_event_forwarder)
 
     try:
         while True:
@@ -153,6 +188,12 @@ async def websocket_chat_endpoint(
                 req_id = user_input.request_id
                 session_id = user_input.session_id or "default-session"
 
+                log_session_activity(
+                    session_id=session_id,
+                    event="WS_MESSAGE_RECEIVED",
+                    details=f"req_id={req_id} input_type={user_input.input_type}",
+                )
+
                 # 1. NLP Normalization
                 try:
                     normalized = nlp_service.normalize(
@@ -173,6 +214,29 @@ async def websocket_chat_endpoint(
                     )
                     active_stream = False
                     continue
+
+                # 2. Context & Reference Tracking (Step 1.3)
+                context_manager = get_context_manager()
+                conv_context, references = context_manager.record_user_turn(
+                    session_id=session_id,
+                    normalized_input=normalized,
+                )
+
+                # 3. Entity Extraction & Resolution (Step 1.4)
+                entity_service = get_entity_service()
+                resolved_request = entity_service.resolve_request(
+                    normalized_input=normalized,
+                    context=conv_context,
+                    references=references,
+                )
+
+                # 4. Short-Term Working Context Synthesis (Step 1.5)
+                working_context_manager = get_working_context_manager()
+                working_context_manager.update(
+                    session_id=session_id,
+                    resolved_request=resolved_request,
+                    conversation_context=conv_context,
+                )
 
                 conv_id: str | None = None
                 raw_history = []
@@ -200,54 +264,155 @@ async def websocket_chat_endpoint(
                                 "is_command": normalized.is_command,
                             },
                         )
-                        raw_history = await service.get_conversation_history(conversation_id=conv_id, limit=10)
+                        raw_history = await service.get_recent_conversation_history(
+                            conversation_id=conv_id,
+                            limit=settings.AI_HISTORY_LIMIT,
+                        )
                 except Exception:
                     logger.exception("Failed to persist user message in Transaction 1")
+
+                # ==========================================
+                # AgentController Routing & Execution Pipeline
+                # ==========================================
+                from mj.agent.controller import get_default_agent_controller
+                from mj.agent.models import AgentStatus
+
+                agent_controller = get_default_agent_controller()
+                agent_result = await agent_controller.handle_user_request(
+                    user_input=user_text,
+                    session_id=session_id,
+                    request_id=req_id,
+                    conversation_id=conv_id,
+                    normalized_input=normalized,
+                    resolved_request=resolved_request,
+                    conversation_context=conv_context,
+                    working_context=working_context_manager.get(session_id),
+                )
+
+                accumulated_chunks: list[str] = []
+                stream_filter = StreamTextFilter()
 
                 try:
                     # 1. Send RESPONSE_START
                     await websocket.send_json(WSResponseStartMessage(request_id=req_id).model_dump())
 
-                    messages_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
-                    if not messages_payload:
-                        messages_payload = [ChatMessagePayload(role="user", content=user_text)]
+                    if agent_result.status == AgentStatus.COMPLETED and not agent_result.task_id:
+                        # Direct conversational/greeting question: stream LLM response
+                        history_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
+                        messages_payload = build_chat_messages(history_payload, fallback_user_text=user_text)
 
-                    ai_req = AIRequest(
-                        model=settings.AI_MODEL or "qwen3:14b",
-                        messages=messages_payload,
-                        temperature=0.7,
-                        stream=True,
-                    )
+                        ai_req = AIRequest(
+                            model=settings.AI_MODEL or "qwen3:14b",
+                            messages=messages_payload,
+                            temperature=0.7,
+                            max_tokens=settings.AI_MAX_TOKENS,
+                            stream=True,
+                        )
 
-                    accumulated_chunks: list[str] = []
-
-                    # 2. Stream chunks incrementally
-                    async for chunk in provider.stream(ai_req):
-                        if chunk:
-                            accumulated_chunks.append(chunk)
-                            await websocket.send_json(WSTextDeltaMessage(request_id=req_id, content=chunk).model_dump())
-
-                    # 3. Send RESPONSE_COMPLETE
-                    await websocket.send_json(WSResponseCompleteMessage(request_id=req_id).model_dump())
-
-                    # ==========================================
-                    # Transaction 2: Persist Accumulated Assistant Message
-                    # ==========================================
-                    completed_content = "".join(accumulated_chunks).strip()
-                    if completed_content and conv_id:
-                        try:
-                            async with db_manager.session() as db:
-                                from mj.persistence.service import PersistenceService
-
-                                service = PersistenceService(db)
-                                await service.append_message(
-                                    conversation_id=conv_id,
-                                    role="assistant",
-                                    content=completed_content,
-                                    id=f"asst-{req_id}",
+                        # Stream chunks incrementally
+                        async for chunk in provider.stream(ai_req):
+                            safe_chunk = stream_filter.feed(chunk)
+                            if not accumulated_chunks:
+                                safe_chunk = safe_chunk.lstrip()
+                            if safe_chunk:
+                                accumulated_chunks.append(safe_chunk)
+                                await websocket.send_json(
+                                    WSTextDeltaMessage(request_id=req_id, content=safe_chunk).model_dump()
                                 )
-                        except Exception:
-                            logger.exception("Failed to persist assistant message in Transaction 2")
+
+                        trailing = stream_filter.flush()
+                        if trailing:
+                            accumulated_chunks.append(trailing)
+                            await websocket.send_json(WSTextDeltaMessage(request_id=req_id, content=trailing).model_dump())
+
+                        completed_content = sanitize_ai_text("".join(accumulated_chunks))
+                        if not completed_content:
+                            await websocket.send_json(
+                                WSErrorMessage(
+                                    request_id=req_id,
+                                    error=WSErrorDetail(
+                                        code="EMPTY_RESPONSE",
+                                        message="The AI provider returned no usable content for this request.",
+                                    ),
+                                ).model_dump()
+                            )
+                            continue
+
+                        # ==========================================
+                        # Transaction 2: Persist Accumulated Assistant Message
+                        # ==========================================
+                        if conv_id:
+                            try:
+                                async with db_manager.session() as db:
+                                    from mj.persistence.service import PersistenceService
+
+                                    service = PersistenceService(db)
+                                    await service.append_message(
+                                        conversation_id=conv_id,
+                                        role="assistant",
+                                        content=completed_content,
+                                        id=f"asst-{req_id}",
+                                    )
+                            except Exception:
+                                logger.exception("Failed to persist assistant message in Transaction 2")
+
+                            context_manager.record_assistant_turn(session_id=session_id, assistant_text=completed_content)
+                            working_context_manager.record_assistant_response(
+                                session_id=session_id, assistant_text=completed_content
+                            )
+
+                        await websocket.send_json(
+                            WSResponseCompleteMessage(
+                                request_id=req_id,
+                                truncated=is_truncated(getattr(provider, "last_stream_finish_reason", None)),
+                            ).model_dump()
+                        )
+
+                    else:
+                        # Action execution / Confirmation / Clarification result
+                        if agent_result.status == AgentStatus.WAITING_CONFIRMATION:
+                            completed_content = f"Action requires your confirmation: {agent_result.summary}"
+                        elif agent_result.status in (AgentStatus.ABORTED, AgentStatus.FAILED):
+                            completed_content = f"Action stopped: {agent_result.summary}"
+                        else:
+                            completed_content = agent_result.summary
+
+                        if not completed_content:
+                            completed_content = "I processed your request."
+
+                        await websocket.send_json(
+                            WSTextDeltaMessage(request_id=req_id, content=completed_content).model_dump()
+                        )
+
+                        # ==========================================
+                        # Transaction 2: Persist Action Result Message
+                        # ==========================================
+                        if conv_id:
+                            try:
+                                async with db_manager.session() as db:
+                                    from mj.persistence.service import PersistenceService
+
+                                    service = PersistenceService(db)
+                                    await service.append_message(
+                                        conversation_id=conv_id,
+                                        role="assistant",
+                                        content=completed_content,
+                                        id=f"asst-{req_id}",
+                                    )
+                            except Exception:
+                                logger.exception("Failed to persist assistant message in Transaction 2")
+
+                            context_manager.record_assistant_turn(session_id=session_id, assistant_text=completed_content)
+                            working_context_manager.record_assistant_response(
+                                session_id=session_id, assistant_text=completed_content
+                            )
+
+                        await websocket.send_json(
+                            WSResponseCompleteMessage(
+                                request_id=req_id,
+                                truncated=False,
+                            ).model_dump()
+                        )
 
                 except AIException as ai_err:
                     logger.warning("AI error during stream: %s", ai_err.message)
@@ -275,7 +440,8 @@ async def websocket_chat_endpoint(
                     active_stream = False
 
             elif msg_type == "INTERRUPT":
-                logger.info("Received INTERRUPT for request_id: %s", raw_data.get("request_id"))
+                req_id = raw_data.get("request_id", "unknown")
+                log_session_activity(session_id="default-session", event="WS_INTERRUPT", details=f"req_id={req_id}")
                 active_stream = False
 
             else:
@@ -284,7 +450,7 @@ async def websocket_chat_endpoint(
                         request_id=raw_data.get("request_id", "unknown"),
                         error=WSErrorDetail(
                             code="UNKNOWN_MESSAGE_TYPE",
-                            message=f"Unsupported message type '{msg_type}'.",
+                            message=f"Message type '{msg_type}' is not supported.",
                         ),
                     ).model_dump()
                 )
@@ -293,3 +459,6 @@ async def websocket_chat_endpoint(
         logger.info("WebSocket client disconnected from /ws")
     except Exception:
         logger.exception("Unhandled error on WebSocket connection")
+    finally:
+        unregister_execution_listener(ws_event_forwarder)
+        unregister_confirmation_listener(ws_event_forwarder)

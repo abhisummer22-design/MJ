@@ -40,7 +40,7 @@ def test_chat_endpoint_persists_user_and_assistant_messages(tmp_path) -> None:
 
     with (
         patch("mj.ai.adapters.self_hosted.SelfHostedAIAdapter.generate", new_callable=AsyncMock) as mock_gen,
-        TestClient(app) as client,
+        TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as client,
     ):
         mock_gen.return_value = mock_resp
 
@@ -90,11 +90,12 @@ def test_websocket_persists_accumulated_assistant_message_once(tmp_path) -> None
         AI_MODEL="qwen3:14b",
     )
     app = create_app(settings=settings)
+    token = app.state.token_manager.token
 
     with (
         patch("mj.ai.adapters.self_hosted.SelfHostedAIAdapter.stream", side_effect=mock_streaming_tokens),
-        TestClient(app) as client,
-        client.websocket_connect("/ws") as ws,
+        TestClient(app, headers={"X-MJ-Token": token}) as client,
+        client.websocket_connect(f"/ws?token={token}") as ws,
     ):
         ws.send_json(
             {
@@ -138,7 +139,7 @@ def test_ai_failure_preserves_user_message_without_false_assistant(tmp_path) -> 
 
     with (
         patch("mj.ai.adapters.self_hosted.SelfHostedAIAdapter.generate", new_callable=AsyncMock) as mock_gen,
-        TestClient(app) as client,
+        TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as client,
     ):
         mock_gen.side_effect = AIEndpointUnreachableException("Tailscale node offline")
 
@@ -170,14 +171,14 @@ def test_server_restart_preserves_database_records(tmp_path) -> None:
 
     with (
         patch("mj.ai.adapters.self_hosted.SelfHostedAIAdapter.generate", new_callable=AsyncMock) as mock_gen,
-        TestClient(app1) as client1,
+        TestClient(app1, headers={"X-MJ-Token": app1.state.token_manager.token}) as client1,
     ):
         mock_gen.return_value = mock_resp
         client1.post("/chat", json={"session_id": "sess-restart", "text": "Message 1"})
 
     # 2. Second run (simulating engine restart)
     app2 = create_app(settings=settings)
-    with TestClient(app2) as client2:
+    with TestClient(app2, headers={"X-MJ-Token": app2.state.token_manager.token}) as client2:
         hist_resp = client2.get("/sessions/sess-restart/messages")
         assert hist_resp.status_code == 200
         messages = hist_resp.json()["messages"]

@@ -8,6 +8,7 @@ import type {
   ConnectionStatus,
   MessageRole,
   BackendStatusResponse,
+  ConfirmationItem,
 } from "../types/api";
 
 interface ChatState {
@@ -18,17 +19,29 @@ interface ChatState {
   streamingMessageId: string | null;
   lastError: string | null;
   backendInfo: BackendStatusResponse | null;
+  pendingConfirmations: ConfirmationItem[];
+  activeAgentTask: {
+    taskId?: string;
+    stepId?: string;
+    toolName?: string;
+    status?: string;
+    summary?: string;
+  } | null;
 
   // Actions
   addMessage: (role: MessageRole, content: string, id?: string) => ChatMessage;
   loadMessages: (messages: ChatMessage[]) => void;
   startStreamingAssistantMessage: (id: string) => ChatMessage;
   appendStreamingDelta: (id: string, delta: string) => void;
-  finishStreaming: (id: string) => void;
+  finishStreaming: (id: string, truncated?: boolean) => void;
   setLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
   setBackendInfo: (info: BackendStatusResponse | null) => void;
+  addConfirmation: (item: ConfirmationItem) => void;
+  removeConfirmation: (confirmationId: string) => void;
+  setPendingConfirmations: (items: ConfirmationItem[]) => void;
+  setActiveAgentTask: (task: any) => void;
   clearMessages: () => void;
 }
 
@@ -40,6 +53,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   streamingMessageId: null,
   lastError: null,
   backendInfo: null,
+  pendingConfirmations: [],
+  activeAgentTask: null,
 
   addMessage: (role: MessageRole, content: string, id?: string) => {
     const newMessage: ChatMessage = {
@@ -93,10 +108,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
   },
 
-  finishStreaming: (id: string) => {
+  finishStreaming: (id: string, truncated: boolean = false) => {
     set((state) => ({
       messages: state.messages.map((msg) =>
-        msg.id === id ? { ...msg, isStreaming: false } : msg
+        msg.id === id ? { ...msg, isStreaming: false, truncated } : msg
       ),
       isStreaming: false,
       streamingMessageId: null,
@@ -113,6 +128,32 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setBackendInfo: (backendInfo: BackendStatusResponse | null) =>
     set({ backendInfo }),
+
+  addConfirmation: (item: ConfirmationItem) =>
+    set((state) => {
+      const exists = state.pendingConfirmations.some((c) => c.confirmation_id === item.confirmation_id);
+      if (exists) {
+        return {
+          pendingConfirmations: state.pendingConfirmations.map((c) =>
+            c.confirmation_id === item.confirmation_id ? { ...c, ...item } : c
+          ),
+        };
+      }
+      return {
+        pendingConfirmations: [...state.pendingConfirmations, item],
+      };
+    }),
+
+  removeConfirmation: (confirmationId: string) =>
+    set((state) => ({
+      pendingConfirmations: state.pendingConfirmations.filter((c) => c.confirmation_id !== confirmationId),
+    })),
+
+  setPendingConfirmations: (pendingConfirmations: ConfirmationItem[]) =>
+    set({ pendingConfirmations }),
+
+  setActiveAgentTask: (activeAgentTask: any) =>
+    set({ activeAgentTask }),
 
   clearMessages: () =>
     set({

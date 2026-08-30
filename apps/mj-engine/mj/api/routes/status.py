@@ -7,8 +7,9 @@ from pydantic import BaseModel, Field
 
 from mj.ai.adapters.self_hosted import SelfHostedAIAdapter
 from mj.core.config import Settings, get_settings
+from mj.security.auth import require_auth
 
-router = APIRouter(tags=["status"])
+router = APIRouter(tags=["status"], dependencies=[Depends(require_auth)])
 
 
 def get_current_settings(request: Request) -> Settings:

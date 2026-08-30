@@ -1,5 +1,19 @@
-"""Tool Registry module.
+"""Tools and ToolRegistry Module (Phase 1 / Step 1.12)."""
 
-Controlled tools and system action definitions will be registered here in future phases.
-UI and AI will interact with system capabilities through explicit, permissioned tools.
-"""
+from mj.tools.base import BaseTool
+from mj.tools.registry import ToolRegistry, get_default_tool_registry
+from mj.tools.system.create_folder import CreateFolderArgs, CreateFolderTool
+from mj.tools.system.open_app import OpenApplicationArgs, OpenApplicationTool
+from mj.tools.system.system_info import GetSystemInfoArgs, GetSystemInfoTool
+
+__all__ = [
+    "BaseTool",
+    "CreateFolderArgs",
+    "CreateFolderTool",
+    "GetSystemInfoArgs",
+    "GetSystemInfoTool",
+    "OpenApplicationArgs",
+    "OpenApplicationTool",
+    "ToolRegistry",
+    "get_default_tool_registry",
+]

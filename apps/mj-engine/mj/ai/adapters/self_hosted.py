@@ -56,6 +56,14 @@ class SelfHostedAIAdapter(AIProvider):
         self.timeout = timeout if timeout is not None else settings.AI_TIMEOUT
         self.max_retries = max_retries if max_retries is not None else settings.AI_MAX_RETRIES
         self._custom_client = client
+        self.last_stream_finish_reason: str | None = None
+        """Finish reason of the most recent ``stream()`` call.
+
+        SSE deltas carry no finish reason until the final chunk, so callers that need to
+        know whether a stream was cut off at the token budget read it here after the
+        generator is exhausted. Reset at the start of every stream; one adapter instance
+        serves one connection at a time.
+        """
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._custom_client:
@@ -221,6 +229,7 @@ class SelfHostedAIAdapter(AIProvider):
         norm_req = self._normalize_request(request, **kwargs)
         url = self._get_chat_url()
         headers = self._get_headers()
+        self.last_stream_finish_reason = None
 
         payload = {
             "model": norm_req.model or self.default_model,
@@ -252,6 +261,8 @@ class SelfHostedAIAdapter(AIProvider):
                             chunk_data = json.loads(data_str)
                             choices = chunk_data.get("choices", [])
                             if choices:
+                                if choices[0].get("finish_reason"):
+                                    self.last_stream_finish_reason = choices[0]["finish_reason"]
                                 delta = choices[0].get("delta", {})
                                 token = delta.get("content", "")
                                 if token:

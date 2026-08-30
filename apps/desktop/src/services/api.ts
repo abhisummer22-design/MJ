@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   MessageRole,
   ApiErrorResponse,
+  ConfirmationItem,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -18,14 +19,24 @@ const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 export class ApiClient {
   private baseUrl: string;
   private timeoutMs: number;
+  private sessionToken: string | null = null;
 
   constructor(baseUrl?: string, timeoutMs: number = 35000) {
     this.baseUrl = (baseUrl || import.meta.env.VITE_MJ_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.timeoutMs = timeoutMs;
+    this.sessionToken = import.meta.env.VITE_MJ_SESSION_TOKEN || null;
   }
 
   public getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  public setSessionToken(token: string | null): void {
+    this.sessionToken = token;
+  }
+
+  public getSessionToken(): string | null {
+    return this.sessionToken;
   }
 
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -33,15 +44,21 @@ export class ApiClient {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
 
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      ...((options.headers as Record<string, string>) || {}),
+    };
+
+    if (this.sessionToken) {
+      headers["X-MJ-Token"] = this.sessionToken;
+    }
+
     try {
       const response = await fetch(url, {
         ...options,
         signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
       clearTimeout(timeoutId);
@@ -120,6 +137,41 @@ export class ApiClient {
     }
 
     return res.message.content;
+  }
+
+  /**
+   * Fetch all pending action confirmation requests.
+   */
+  public async getPendingConfirmations(): Promise<ConfirmationItem[]> {
+    const res = await this.request<{ confirmations: ConfirmationItem[] }>("/confirmations/pending");
+    return res.confirmations || [];
+  }
+
+  /**
+   * Fetch a specific confirmation by ID.
+   */
+  public async getConfirmation(confirmationId: string): Promise<ConfirmationItem> {
+    return this.request<ConfirmationItem>(`/confirmations/${encodeURIComponent(confirmationId)}`);
+  }
+
+  /**
+   * Approve a pending confirmation request to resume execution.
+   */
+  public async approveConfirmation(confirmationId: string, resolvedBy: string = "user"): Promise<ConfirmationItem> {
+    return this.request<ConfirmationItem>(`/confirmations/${encodeURIComponent(confirmationId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ resolved_by: resolvedBy }),
+    });
+  }
+
+  /**
+   * Reject a pending confirmation request to block execution.
+   */
+  public async rejectConfirmation(confirmationId: string, resolvedBy: string = "user"): Promise<ConfirmationItem> {
+    return this.request<ConfirmationItem>(`/confirmations/${encodeURIComponent(confirmationId)}/reject`, {
+      method: "POST",
+      body: JSON.stringify({ resolved_by: resolvedBy }),
+    });
   }
 }
 

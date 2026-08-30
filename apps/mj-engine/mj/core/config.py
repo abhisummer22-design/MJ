@@ -28,6 +28,26 @@ class Settings(BaseSettings):
         description="Async SQLAlchemy database connection string",
     )
 
+    # Session Log Settings
+    SESSION_LOG_PATH: str = Field(
+        default="logs/session.log",
+        description="File path for recording session IDs and session lifecycle activity",
+    )
+
+    # Security & Local API Authentication Settings
+    SESSION_TOKEN: str | None = Field(
+        default=None,
+        description="Ephemeral cryptographic session token. Auto-generated at startup if None.",
+    )
+    REQUIRE_AUTH: bool = Field(
+        default=True,
+        description="Enforce authentication token requirement on protected endpoints.",
+    )
+    SESSION_TOKEN_PATH: str = Field(
+        default="data/.session_token",
+        description="File path where the ephemeral runtime session token is stored for local IPC.",
+    )
+
     # CORS Settings
     ALLOWED_ORIGINS: list[str] | str = Field(
         default=[
@@ -44,6 +64,48 @@ class Settings(BaseSettings):
     AI_MODEL: str | None = Field(default=None, description="Default model identifier")
     AI_TIMEOUT: int = Field(default=30, description="Request timeout in seconds")
     AI_MAX_RETRIES: int = Field(default=2, description="Maximum retry attempts for AI requests")
+    AI_HISTORY_LIMIT: int = Field(
+        default=20,
+        gt=0,
+        description="How many of the most recent conversation messages are sent as context",
+    )
+    AI_MAX_TOKENS: int = Field(
+        default=2048,
+        gt=0,
+        description=(
+            "Completion token budget sent with every AI request. Must be large enough that "
+            "a reasoning model's internal monologue plus its answer both fit, otherwise the "
+            "answer is cut off mid-sentence."
+        ),
+    )
+
+    # Browser Automation Settings (Phase 2.16)
+    BROWSER_TYPE: str = Field(
+        default="chromium",
+        description="Browser engine to launch for browser automation (chromium, msedge)",
+    )
+    BROWSER_HEADLESS: bool = Field(
+        default=False,
+        description=(
+            "Whether to run browser sessions in headless mode. Defaults to visible "
+            "(headful): when the user asks MJ to open a site, they expect to see the "
+            "browser doing it, not have it succeed invisibly in the background."
+        ),
+    )
+    BROWSER_USER_DATA_DIR: str | None = Field(
+        default=None,
+        description="Custom profile directory for persistent browser sessions",
+    )
+    BROWSER_STARTUP_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0,
+        description="Timeout in seconds for launching and initializing browser session",
+    )
+    BROWSER_ACTION_TIMEOUT_MS: int = Field(
+        default=15000,
+        gt=0,
+        description="Default timeout in milliseconds for browser operations",
+    )
 
     @model_validator(mode="after")
     def isolate_test_database(self) -> "Settings":

@@ -35,7 +35,7 @@ def test_status_reports_ai_configured_when_url_provided() -> None:
     with patch("mj.ai.adapters.self_hosted.SelfHostedAIAdapter.health_check", new_callable=AsyncMock) as mock_hc:
         mock_hc.return_value = mock_health
 
-        with TestClient(app) as test_client:
+        with TestClient(app, headers={"X-MJ-Token": app.state.token_manager.token}) as test_client:
             response = test_client.get("/status")
             assert response.status_code == 200
             data = response.json()

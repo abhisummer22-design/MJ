@@ -25,6 +25,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
           <span className="message-time">{message.createdAt}</span>
         </div>
         <div className="message-content">{message.content}</div>
+        {message.truncated && (
+          <div className="message-truncated-notice" role="status">
+            This response was cut short at the length limit.
+          </div>
+        )}
       </div>
     </div>
   );

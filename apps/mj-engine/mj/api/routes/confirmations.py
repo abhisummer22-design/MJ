@@ -1,0 +1,128 @@
+"""API endpoints for user confirmation requests and authorization gating."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mj.confirmation.models import (
+    ConfirmationItem,
+    ConfirmationResolveRequest,
+    ConfirmationResponse,
+)
+from mj.confirmation.policy import (
+    ConfirmationExpiredError,
+    ConfirmationNotFoundError,
+    InvalidConfirmationStateError,
+)
+from mj.confirmation.service import ConfirmationService
+from mj.persistence.database import get_db_session
+from mj.security.auth import require_auth
+
+router = APIRouter(prefix="/confirmations", tags=["confirmations"], dependencies=[Depends(require_auth)])
+
+
+def _item_to_response(item: ConfirmationItem) -> ConfirmationResponse:
+    """Convert domain ConfirmationItem to public ConfirmationResponse."""
+    return ConfirmationResponse(
+        confirmation_id=item.confirmation_id,
+        task_id=item.task_id,
+        step_id=item.step_id,
+        tool_name=item.tool_name,
+        risk_level=item.risk_level.value,
+        title=item.title,
+        description=item.description,
+        target=item.target,
+        arguments_summary=item.arguments_summary,
+        status=item.status.value,
+        created_at=item.created_at,
+        expires_at=item.expires_at,
+        resolved_at=item.resolved_at,
+        resolved_by=item.resolved_by,
+        metadata=item.metadata,
+    )
+
+
+@router.get(
+    "/pending",
+    response_model=list[ConfirmationResponse],
+    summary="List active pending confirmations",
+)
+async def list_pending_confirmations(
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    task_id: str | None = Query(default=None, description="Optional task ID filter"),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[ConfirmationResponse]:
+    """Retrieve all confirmations currently awaiting user response."""
+    service = ConfirmationService(db)
+    items = await service.list_pending_confirmations(task_id=task_id, limit=limit)
+    return [_item_to_response(item) for item in items]
+
+
+@router.get(
+    "/{confirmation_id}",
+    response_model=ConfirmationResponse,
+    summary="Get confirmation details",
+)
+async def get_confirmation(
+    confirmation_id: str,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ConfirmationResponse:
+    """Retrieve full details of a specific confirmation."""
+    service = ConfirmationService(db)
+    item = await service.get_confirmation(confirmation_id)
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Confirmation '{confirmation_id}' not found.",
+        )
+    return _item_to_response(item)
+
+
+@router.post(
+    "/{confirmation_id}/approve",
+    response_model=ConfirmationResponse,
+    summary="Approve confirmation",
+)
+async def approve_confirmation(
+    confirmation_id: str,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ConfirmationResolveRequest | None = None,
+) -> ConfirmationResponse:
+    """Explicitly authorize high-risk tool/task execution."""
+    service = ConfirmationService(db)
+    resolved_by = payload.resolved_by if payload else "user"
+
+    try:
+        item = await service.approve_confirmation(confirmation_id, resolved_by=resolved_by)
+        return _item_to_response(item)
+    except ConfirmationNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except ConfirmationExpiredError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except InvalidConfirmationStateError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+
+@router.post(
+    "/{confirmation_id}/reject",
+    response_model=ConfirmationResponse,
+    summary="Reject confirmation",
+)
+async def reject_confirmation(
+    confirmation_id: str,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ConfirmationResolveRequest | None = None,
+) -> ConfirmationResponse:
+    """Explicitly reject and halt high-risk tool/task execution."""
+    service = ConfirmationService(db)
+    resolved_by = payload.resolved_by if payload else "user"
+    reason = payload.reason if payload else None
+
+    try:
+        item = await service.reject_confirmation(confirmation_id, resolved_by=resolved_by, reason=reason)
+        return _item_to_response(item)
+    except ConfirmationNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except InvalidConfirmationStateError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e

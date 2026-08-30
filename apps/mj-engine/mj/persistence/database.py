@@ -25,10 +25,15 @@ class DatabaseManager:
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
         self._ensure_directory(database_url)
+        connect_args = {}
+        if "sqlite" in self.database_url:
+            connect_args = {"timeout": 30}
+
         self.engine: AsyncEngine = create_async_engine(
             self.database_url,
             echo=False,
             future=True,
+            connect_args=connect_args,
         )
         self.session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             bind=self.engine,

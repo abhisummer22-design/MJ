@@ -4,10 +4,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mj.core.session_logger import log_session_activity
 from mj.persistence.models.conversation import Conversation
 from mj.persistence.models.message import Message
 from mj.persistence.models.session import Session
+from mj.persistence.repositories.confirmation_repository import ConfirmationRepository
 from mj.persistence.repositories.conversation_repository import ConversationRepository
+from mj.persistence.repositories.memory_repository import MemoryRepository
 from mj.persistence.repositories.message_repository import MessageRepository
 from mj.persistence.repositories.session_repository import SessionRepository
 
@@ -20,6 +23,8 @@ class PersistenceService:
         self.sessions = SessionRepository(db)
         self.conversations = ConversationRepository(db)
         self.messages = MessageRepository(db)
+        self.memories = MemoryRepository(db)
+        self.confirmations = ConfirmationRepository(db)
 
     async def create_session(
         self,
@@ -28,7 +33,9 @@ class PersistenceService:
         metadata_json: dict[str, Any] | None = None,
     ) -> Session:
         """Create a new session."""
-        return await self.sessions.create(id=id, status=status, metadata_json=metadata_json)
+        session = await self.sessions.create(id=id, status=status, metadata_json=metadata_json)
+        log_session_activity(session_id=session.id, event="SESSION_CREATED", details=f"status={status}")
+        return session
 
     async def get_or_create_session(
         self,
@@ -39,8 +46,11 @@ class PersistenceService:
         """Retrieve existing session or create it if not found."""
         session = await self.sessions.get(session_id)
         if session:
+            log_session_activity(session_id=session.id, event="SESSION_ACCESSED", details=f"status={session.status}")
             return session
-        return await self.sessions.create(id=session_id, status=status, metadata_json=metadata_json)
+        created = await self.sessions.create(id=session_id, status=status, metadata_json=metadata_json)
+        log_session_activity(session_id=created.id, event="SESSION_CREATED", details=f"status={status}")
+        return created
 
     async def create_conversation(
         self,
@@ -123,6 +133,31 @@ class PersistenceService:
             offset=offset,
             ascending=ascending,
         )
+
+    async def get_recent_conversation_history(
+        self,
+        conversation_id: str,
+        limit: int = 20,
+    ) -> list[Message]:
+        """Fetch the most recent messages of a conversation, oldest to newest.
+
+        A bounded context window has to keep the *latest* turns. Taking the first N rows
+        in ascending order instead freezes the window on the opening of the conversation,
+        so the message the user just sent never reaches the model.
+
+        Args:
+            conversation_id: Conversation to read.
+            limit: Maximum number of most-recent messages to return.
+
+        Returns:
+            Up to ``limit`` messages in chronological order, ending with the newest.
+        """
+        newest_first = await self.messages.list_by_conversation(
+            conversation_id=conversation_id,
+            limit=limit,
+            ascending=False,
+        )
+        return list(reversed(newest_first))
 
     async def get_session_messages(
         self,

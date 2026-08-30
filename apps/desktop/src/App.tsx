@@ -6,6 +6,7 @@ import { api } from "./services/api";
 import { AppShell } from "./components/layout/AppShell";
 import { ChatArea } from "./components/chat/ChatArea";
 import { InputBar } from "./components/chat/InputBar";
+import { ConfirmationModal } from "./components/confirmation/ConfirmationModal";
 import "./App.css";
 
 export function App() {
@@ -14,6 +15,8 @@ export function App() {
 
   const messages = useChatStore((s) => s.messages);
   const loadMessages = useChatStore((s) => s.loadMessages);
+  const pendingConfirmations = useChatStore((s) => s.pendingConfirmations);
+  const setPendingConfirmations = useChatStore((s) => s.setPendingConfirmations);
   const setError = useChatStore((s) => s.setError);
 
   const hasLoadedHistory = useRef(false);
@@ -29,8 +32,19 @@ export function App() {
         .catch(() => {
           // Ignore background history fetch errors
         });
+
+      api
+        .getPendingConfirmations()
+        .then((confirmations) => {
+          if (confirmations && confirmations.length > 0) {
+            setPendingConfirmations(confirmations);
+          }
+        })
+        .catch(() => {
+          // Ignore background confirmation fetch errors
+        });
     }
-  }, [connectionStatus, loadMessages]);
+  }, [connectionStatus, loadMessages, setPendingConfirmations]);
 
   const handleSendMessage = (content: string) => {
     if (!content.trim() || isLoading || isStreaming) return;
@@ -44,29 +58,32 @@ export function App() {
   const isBusy = isLoading || isStreaming;
 
   return (
-    <AppShell
-      connectionStatus={connectionStatus}
-      backendInfo={backendInfo}
-      lastError={lastError}
-      onRefreshStatus={checkStatus}
-      onDismissError={handleDismissError}
-      footer={
-        <InputBar
-          onSendMessage={handleSendMessage}
-          disabled={connectionStatus === "DISCONNECTED"}
-          isLoading={isBusy}
-          placeholder={
-            connectionStatus === "DISCONNECTED"
-              ? "Backend engine offline. Start mj-engine to chat..."
-              : isBusy
-              ? "MJ is responding in real-time..."
-              : "Type a message to MJ..."
-          }
-        />
-      }
-    >
-      <ChatArea messages={messages} isLoading={isLoading && !isStreaming} />
-    </AppShell>
+    <>
+      <AppShell
+        connectionStatus={connectionStatus}
+        backendInfo={backendInfo}
+        lastError={lastError}
+        onRefreshStatus={checkStatus}
+        onDismissError={handleDismissError}
+        footer={
+          <InputBar
+            onSendMessage={handleSendMessage}
+            disabled={connectionStatus === "DISCONNECTED"}
+            isLoading={isBusy}
+            placeholder={
+              connectionStatus === "DISCONNECTED"
+                ? "Backend engine offline. Start mj-engine to chat..."
+                : isBusy
+                ? "MJ is responding in real-time..."
+                : "Type a message to MJ..."
+            }
+          />
+        }
+      >
+        <ChatArea messages={messages} isLoading={isLoading && !isStreaming} />
+      </AppShell>
+      <ConfirmationModal confirmations={pendingConfirmations} />
+    </>
   );
 }
 

@@ -15,6 +15,9 @@ export function useWebSocket() {
     finishStreaming,
     setLoading,
     setError,
+    addConfirmation,
+    removeConfirmation,
+    setActiveAgentTask,
     isStreaming,
     isLoading,
   } = useChatStore();
@@ -37,8 +40,46 @@ export function useWebSocket() {
           break;
 
         case "RESPONSE_COMPLETE":
-          finishStreaming(message.request_id);
+          finishStreaming(message.request_id, message.truncated === true);
           activeReqIdRef.current = null;
+          break;
+
+        case "CONFIRMATION_REQUESTED":
+        case "CONFIRMATION_REQUIRED":
+          addConfirmation({
+            confirmation_id: message.confirmation_id,
+            task_id: message.task_id,
+            step_id: message.step_id,
+            tool_name: message.tool_name,
+            risk_level: message.risk_level,
+            title: message.title || `Confirm action: ${message.tool_name}`,
+            description: message.description || message.reason || "Action requires explicit user confirmation.",
+            target: message.target || "",
+            arguments_summary: message.arguments_summary || {},
+            status: message.status || "PENDING",
+            created_at: message.created_at || new Date().toISOString(),
+          });
+          break;
+
+        case "CONFIRMATION_RESOLVED":
+          removeConfirmation(message.confirmation_id);
+          break;
+
+        case "AGENT_STARTED":
+        case "TOOL_STARTED":
+        case "VERIFYING":
+          setActiveAgentTask({
+            taskId: message.task_id,
+            stepId: message.step_id,
+            toolName: message.tool_name,
+            status: message.type,
+            summary: message.summary,
+          });
+          break;
+
+        case "AGENT_COMPLETED":
+        case "AGENT_ABORTED":
+          setActiveAgentTask(null);
           break;
 
         case "ERROR":
@@ -51,7 +92,16 @@ export function useWebSocket() {
           break;
       }
     },
-    [startStreamingAssistantMessage, appendStreamingDelta, finishStreaming, setLoading, setError]
+    [
+      startStreamingAssistantMessage,
+      appendStreamingDelta,
+      finishStreaming,
+      addConfirmation,
+      removeConfirmation,
+      setActiveAgentTask,
+      setLoading,
+      setError,
+    ]
   );
 
   useEffect(() => {

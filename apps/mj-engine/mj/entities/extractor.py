@@ -96,6 +96,16 @@ class EntityExtractor:
             )
             add_entity(EntityType.FOLDER, folder_raw, folder_raw, folder_raw, attrs={"action": "create"})
 
+        # 4b. Standalone Location / Folder Mentions (e.g. "Downloads kholo", "Desktop open karo")
+        for folder_key, canonical_name in self.normalizer.FOLDER_MAP.items():
+            pattern = r"\b" + re.escape(folder_key) + r"\b"
+            for match in re.finditer(pattern, lower):
+                start, end = match.start(), match.end()
+                if not any(s <= start and end <= e for (s, e) in extracted_spans):
+                    raw = text[start:end]
+                    add_entity(EntityType.LOCATION, canonical_name, canonical_name, raw, match=match)
+                break
+
         # 5. Percentage Extraction
         for match in self._PERCENTAGE_RE.finditer(text):
             raw = match.group(0)

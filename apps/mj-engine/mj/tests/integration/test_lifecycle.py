@@ -19,7 +19,8 @@ def test_full_application_lifecycle_roundtrip() -> None:
     app = create_app(settings=settings)
 
     # Lifespan startup triggers upon entering TestClient context
-    with TestClient(app) as client:
+    token = app.state.token_manager.token
+    with TestClient(app, headers={"X-MJ-Token": token}) as client:
         # Check health
         health_res = client.get("/health")
         assert health_res.status_code == 200

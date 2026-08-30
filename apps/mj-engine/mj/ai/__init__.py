@@ -9,6 +9,18 @@ from mj.ai.base import (
     BaseAIProvider,
     ChatMessagePayload,
 )
+from mj.ai.prompt import (
+    MJ_IDENTITY_NAME,
+    MJ_SYSTEM_PROMPT,
+    build_chat_messages,
+    build_system_prompt,
+)
+from mj.ai.response_guard import (
+    StreamTextFilter,
+    is_renderable,
+    is_truncated,
+    sanitize_ai_text,
+)
 from mj.core.config import Settings, get_settings
 
 
@@ -25,6 +37,8 @@ def get_ai_provider(settings: Settings | None = None) -> AIProvider:
 
 
 __all__ = [
+    "MJ_IDENTITY_NAME",
+    "MJ_SYSTEM_PROMPT",
     "AIHealthStatus",
     "AIProvider",
     "AIRequest",
@@ -32,5 +46,11 @@ __all__ = [
     "BaseAIProvider",
     "ChatMessagePayload",
     "SelfHostedAIAdapter",
+    "StreamTextFilter",
+    "build_chat_messages",
+    "build_system_prompt",
     "get_ai_provider",
+    "is_renderable",
+    "is_truncated",
+    "sanitize_ai_text",
 ]
