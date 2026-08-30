@@ -9,7 +9,11 @@ on:
 jobs:
   backend-checks:
     name: Backend Lint & Test
-    runs-on: ubuntu-latest
+    # MJ's engine imports Windows-only APIs (ctypes.WINFUNCTYPE, Win32 COM) at module load
+    # time for its system-control tools, so the whole app - and therefore every test file,
+    # even ones unrelated to Windows control - fails to import on Linux. This must run on
+    # a Windows runner, not ubuntu-latest.
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,9 +46,10 @@ jobs:
           node-version: 22
 
       - name: Install pnpm
+        # No explicit version here - it's read from package.json's "packageManager" field
+        # (pnpm@11.14.0). Pinning a version here too caused ERR_PNPM_BAD_PM_VERSION when
+        # the two disagreed; a single source of truth avoids that entirely.
         uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
