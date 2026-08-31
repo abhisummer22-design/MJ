@@ -342,7 +342,11 @@ def test_security_rejects_command_injection_in_value():
 
 @pytest.mark.asyncio
 async def test_tool_execution_catches_invalid_arguments():
-    tool = VolumeControlTool()
+    # Argument validation must reject value=150 before any audio device is touched, so this
+    # uses a fake provider like the other execute()-calling tests - a machine with no audio
+    # device (e.g. a CI runner) must not be a prerequisite for a pure validation test.
+    fake = FakeAudioProvider(initial_volume=30, initial_muted=False)
+    tool = VolumeControlTool(service=AudioVolumeService(provider=fake))
     ctx = ExecutionContext(request_id="req_1", session_id="s_1")
 
     with pytest.raises(ToolArgumentInvalidError):
