@@ -30,8 +30,14 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-packages --all-extras
 
+      - name: Install Playwright browsers
+        run: uv run --package mj-engine playwright install chromium
+
       - name: Run Pytest
-        run: uv run --package mj-engine pytest
+        # mj/tests/manual holds tests that need real hardware this runner doesn't have
+        # (a physical audio playback device, an interactive desktop session) - they're
+        # meant to be run by a developer on their own Windows machine, not in CI.
+        run: uv run --package mj-engine pytest --ignore=apps/mj-engine/mj/tests/manual
 
   frontend-checks:
     name: Frontend Test, Typecheck & Build
