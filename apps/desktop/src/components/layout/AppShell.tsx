@@ -10,6 +10,7 @@ interface AppShellProps {
   onRefreshStatus: () => void;
   onDismissError: () => void;
   onOpenSettings: () => void;
+  onOpenVoice: () => void;
   children: React.ReactNode;
   footer: React.ReactNode;
 }
@@ -21,6 +22,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onRefreshStatus,
   onDismissError,
   onOpenSettings,
+  onOpenVoice,
   children,
   footer,
 }) => {
@@ -37,6 +39,15 @@ export const AppShell: React.FC<AppShellProps> = ({
             backendInfo={backendInfo}
             onRefresh={onRefreshStatus}
           />
+          <button
+            type="button"
+            className="voice-open-btn"
+            onClick={onOpenVoice}
+            title="Start voice conversation"
+            aria-label="Start voice conversation"
+          >
+            🎙
+          </button>
           <button
             type="button"
             className="settings-open-btn"

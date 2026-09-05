@@ -11,10 +11,10 @@ import type {
 
 const DEFAULT_HTTP_URL = "http://127.0.0.1:8765";
 
-export function getWebSocketUrl(httpBaseUrl?: string, token?: string | null): string {
+export function getWebSocketUrl(httpBaseUrl?: string, token?: string | null, path: string = "/ws"): string {
   const base = (httpBaseUrl || import.meta.env.VITE_MJ_API_BASE_URL || DEFAULT_HTTP_URL).replace(/\/+$/, "");
   const wsBase = base.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
-  const wsUrl = `${wsBase}/ws`;
+  const wsUrl = `${wsBase}${path}`;
   const activeToken = token !== undefined ? token : import.meta.env.VITE_MJ_SESSION_TOKEN || null;
   return activeToken ? `${wsUrl}?token=${encodeURIComponent(activeToken)}` : wsUrl;
 }

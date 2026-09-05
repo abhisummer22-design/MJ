@@ -8,12 +8,14 @@ import { ChatArea } from "./components/chat/ChatArea";
 import { InputBar } from "./components/chat/InputBar";
 import { ConfirmationModal } from "./components/confirmation/ConfirmationModal";
 import { SettingsPanel } from "./components/settings/SettingsPanel";
+import { VoicePanel } from "./components/voice/VoicePanel";
 import "./App.css";
 
 export function App() {
   const { connectionStatus, backendInfo, lastError, checkStatus } = useBackendStatus();
   const { sendStreamingMessage, interrupt, isStreaming, isLoading } = useWebSocket();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
 
   const messages = useChatStore((s) => s.messages);
   const loadMessages = useChatStore((s) => s.loadMessages);
@@ -68,6 +70,7 @@ export function App() {
         onRefreshStatus={checkStatus}
         onDismissError={handleDismissError}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenVoice={() => setVoiceOpen(true)}
         footer={
           <InputBar
             onSendMessage={handleSendMessage}
@@ -88,6 +91,7 @@ export function App() {
       </AppShell>
       <ConfirmationModal confirmations={pendingConfirmations} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
     </>
   );
 }
