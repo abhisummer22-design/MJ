@@ -2,6 +2,7 @@ import React, { useState } from "react";
 
 interface InputBarProps {
   onSendMessage: (content: string) => void;
+  onInterrupt?: () => void;
   disabled?: boolean;
   isLoading?: boolean;
   placeholder?: string;
@@ -9,6 +10,7 @@ interface InputBarProps {
 
 export const InputBar: React.FC<InputBarProps> = ({
   onSendMessage,
+  onInterrupt,
   disabled = false,
   isLoading = false,
   placeholder = "Type a message...",
@@ -45,15 +47,21 @@ export const InputBar: React.FC<InputBarProps> = ({
           disabled={disabled || isLoading}
           aria-label="Message input"
         />
-        <button
-          type="button"
-          className="send-button"
-          onClick={handleSend}
-          disabled={isSendDisabled}
-          aria-label="Send message"
-        >
-          {isLoading ? "Sending..." : "Send"}
-        </button>
+        {isLoading && onInterrupt ? (
+          <button type="button" className="stop-button" onClick={onInterrupt} aria-label="Stop responding">
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="send-button"
+            onClick={handleSend}
+            disabled={isSendDisabled}
+            aria-label="Send message"
+          >
+            {isLoading ? "Sending..." : "Send"}
+          </button>
+        )}
       </div>
     </div>
   );

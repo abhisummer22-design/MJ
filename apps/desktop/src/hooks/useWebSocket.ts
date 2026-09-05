@@ -140,8 +140,20 @@ export function useWebSocket() {
     [addMessage, isStreaming, isLoading, setError, setLoading]
   );
 
+  const interrupt = useCallback(() => {
+    const reqId = activeReqIdRef.current;
+    if (!reqId) {
+      return;
+    }
+    wsService.sendInterrupt(reqId);
+    // The engine still sends RESPONSE_COMPLETE for the stopped turn, which closes the
+    // bubble and clears the busy state - don't pre-empt it here, or partial text that
+    // is still in flight would land after the message was already finalized.
+  }, []);
+
   return {
     sendStreamingMessage,
+    interrupt,
     isStreaming,
     isLoading,
   };

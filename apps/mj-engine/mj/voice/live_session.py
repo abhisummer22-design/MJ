@@ -1,0 +1,218 @@
+"""Wraps a Gemini Live bidirectional connection as an async event stream.
+
+Tool calls Live decides to make are routed through mj.voice.tool_executor, which runs
+them through the same PermissionEngine/confirmation pipeline as text chat - Live only ever
+decides *which* tool to call, never whether it's allowed to run.
+
+Barge-in (the user talking over MJ's own speech) is handled entirely by Live's own VAD:
+`server_content.interrupted` is the signal, and the caller is expected to stop playback and
+drop anything still queued when it sees an `interrupted` event - no client-side detection
+needed for audio-vs-audio interruption.
+
+Config choices here (thinking_budget=0, a short system_instruction, model "-latest") are
+not guesses - see docs/reports (or the session that built this) for the live A/B: they were
+measured, not assumed. thinking_budget=0 and a short system_instruction together cut
+per-turn latency roughly in half; -latest vs -preview-09-2025 measured identical.
+"""
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from google import genai
+from google.genai import types
+
+from mj.agent.models import AgentStatus
+from mj.core.config import Settings, get_settings
+from mj.core.logging import get_logger
+from mj.tools.registry import get_default_tool_registry
+from mj.voice.tool_bridge import build_function_declarations, gemini_name_to_mj
+from mj.voice.tool_executor import execute_voice_tool_call
+
+logger = get_logger("mj.voice.live_session")
+
+VOICE_MODEL = "gemini-2.5-flash-native-audio-latest"
+VOICE_NAME = "Kore"
+OUTPUT_SAMPLE_RATE_HZ = 24000
+INPUT_SAMPLE_RATE_HZ = 16000
+
+# Kept short deliberately: a long system_instruction is paid as prefill cost on every
+# turn (measured live, ~600ms difference vs a two-line instruction). Tool descriptions
+# live in the function declarations themselves, not here.
+SYSTEM_INSTRUCTION = (
+    "Tum MJ ho, ek Hindi-English mix bolne wali Windows PC assistant. Chhote, natural "
+    "jawab do - list ya markdown mat bolo. PC pe kuch karna ho to diya gaya tool use karo. "
+    "Apna naam hamesha MJ hi batao, kisi aur company ya model ka naam mat lo."
+)
+
+VoiceEventType = Literal[
+    "audio", "transcript_user", "transcript_assistant", "tool_status", "interrupted", "turn_complete", "error"
+]
+
+
+@dataclass
+class VoiceEvent:
+    type: VoiceEventType
+    data: bytes | None = None
+    text: str | None = None
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def _tool_result_payload(result: Any) -> dict[str, Any]:
+    """Translate an AgentResult into the plain dict Live expects as a function response."""
+    if result.status == AgentStatus.COMPLETED:
+        return {"status": "success", "detail": result.summary}
+    if result.status == AgentStatus.WAITING_CONFIRMATION:
+        return {
+            "status": "pending_confirmation",
+            "detail": (
+                "This action needs the user's explicit approval, which is now showing in the "
+                "app. Tell the user to check it there - don't claim the action is done."
+            ),
+        }
+    return {"status": "failed", "detail": result.summary or result.error or "Action did not complete."}
+
+
+class LiveVoiceSession:
+    """One Gemini Live connection for one MJ voice conversation."""
+
+    def __init__(self, session_id: str, settings: Settings | None = None) -> None:
+        self.session_id = session_id
+        self._settings = settings or get_settings()
+        self._request_counter = 0
+
+    def _next_request_id(self) -> str:
+        self._request_counter += 1
+        return f"voice-{self.session_id}-{self._request_counter}"
+
+    def _build_config(self) -> types.LiveConnectConfig:
+        declarations = build_function_declarations(get_default_tool_registry())
+        return types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE_NAME))
+            ),
+            system_instruction=SYSTEM_INSTRUCTION,
+            tools=[types.Tool(function_declarations=declarations)],
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+            input_audio_transcription=types.AudioTranscriptionConfig(),
+        )
+
+    async def run(self, incoming_audio: AsyncIterator[bytes]) -> AsyncIterator[VoiceEvent]:
+        """Open the Live connection; yield events until `incoming_audio` is exhausted."""
+        api_key = self._settings.AI_GEMINI_API_KEY
+        if not api_key or not api_key.strip():
+            yield VoiceEvent(
+                type="error",
+                detail={"code": "VOICE_NOT_CONFIGURED", "message": "Gemini API key is not configured."},
+            )
+            return
+
+        client = genai.Client(api_key=api_key)
+        config = self._build_config()
+
+        try:
+            async with client.aio.live.connect(model=VOICE_MODEL, config=config) as session:
+                pump_task = asyncio.create_task(self._pump_audio_in(session, incoming_audio))
+                drain_gen = self._drain(session)
+                try:
+                    async for event in self._drain_until_pump_ends(pump_task, drain_gen):
+                        yield event
+                finally:
+                    pump_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await pump_task
+                    await drain_gen.aclose()
+        except Exception as exc:
+            logger.exception("Live voice session failed")
+            yield VoiceEvent(type="error", detail={"code": "VOICE_SESSION_FAILED", "message": str(exc)})
+
+    async def _drain_until_pump_ends(
+        self, pump_task: asyncio.Task[None], drain_gen: AsyncIterator[VoiceEvent]
+    ) -> AsyncIterator[VoiceEvent]:
+        """Race the next Live event against the mic stream ending.
+
+        `_drain` alone loops on `session.receive()` forever - nothing about it notices
+        when the caller's audio source (the client's WebSocket) has gone away. Without
+        this, a disconnected client would leave its Gemini Live connection open and its
+        coroutine parked indefinitely, one per dropped connection.
+        """
+        next_event: asyncio.Task[VoiceEvent] | None = None
+        try:
+            while True:
+                if next_event is None:
+                    next_event = asyncio.ensure_future(drain_gen.__anext__())
+                done, _ = await asyncio.wait({pump_task, next_event}, return_when=asyncio.FIRST_COMPLETED)
+
+                if next_event in done:
+                    try:
+                        yield next_event.result()
+                    except StopAsyncIteration:
+                        return
+                    next_event = None
+                    continue
+
+                if pump_task in done:
+                    # Mic stream ended (client disconnected) - stop waiting on Live too.
+                    return
+        finally:
+            if next_event is not None and not next_event.done():
+                next_event.cancel()
+                # aclose() below requires the generator to be fully idle - an in-flight
+                # __anext__() still counts as "running" even after cancel() is requested,
+                # not once it's actually finished unwinding.
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await next_event
+
+    async def _pump_audio_in(self, session: Any, incoming_audio: AsyncIterator[bytes]) -> None:
+        async for chunk in incoming_audio:
+            await session.send_realtime_input(
+                audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={INPUT_SAMPLE_RATE_HZ}")
+            )
+
+    async def _drain(self, session: Any) -> AsyncIterator[VoiceEvent]:
+        while True:
+            async for response in session.receive():
+                if response.data:
+                    yield VoiceEvent(type="audio", data=response.data)
+
+                if response.tool_call:
+                    for fc in response.tool_call.function_calls:
+                        mj_name = gemini_name_to_mj(fc.name)
+                        request_id = self._next_request_id()
+                        yield VoiceEvent(
+                            type="tool_status",
+                            detail={"phase": "started", "tool": mj_name, "args": fc.args or {}},
+                        )
+                        result = await execute_voice_tool_call(fc.name, fc.args or {}, self.session_id, request_id)
+                        yield VoiceEvent(
+                            type="tool_status",
+                            detail={
+                                "phase": "finished",
+                                "tool": mj_name,
+                                "status": result.status.value,
+                                "summary": result.summary,
+                            },
+                        )
+                        await session.send_tool_response(
+                            function_responses=[
+                                types.FunctionResponse(id=fc.id, name=fc.name, response=_tool_result_payload(result))
+                            ]
+                        )
+
+                if response.tool_call_cancellation:
+                    logger.info("Live cancelled in-flight tool call(s): %s", response.tool_call_cancellation.ids)
+
+                sc = response.server_content
+                if sc:
+                    if sc.interrupted:
+                        yield VoiceEvent(type="interrupted")
+                    if sc.output_transcription and sc.output_transcription.text:
+                        yield VoiceEvent(type="transcript_assistant", text=sc.output_transcription.text)
+                    if sc.input_transcription and sc.input_transcription.text:
+                        yield VoiceEvent(type="transcript_user", text=sc.input_transcription.text)
+                    if sc.turn_complete:
+                        yield VoiceEvent(type="turn_complete")

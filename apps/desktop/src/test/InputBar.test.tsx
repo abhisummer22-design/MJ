@@ -9,6 +9,24 @@ describe("InputBar Component", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
   });
 
+  it("swaps send for a stop button while MJ is responding", () => {
+    const handleInterrupt = vi.fn();
+    render(<InputBar onSendMessage={vi.fn()} onInterrupt={handleInterrupt} isLoading />);
+
+    expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
+    const stopBtn = screen.getByRole("button", { name: "Stop responding" });
+
+    fireEvent.click(stopBtn);
+    expect(handleInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the send button when idle even if onInterrupt is provided", () => {
+    render(<InputBar onSendMessage={vi.fn()} onInterrupt={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop responding" })).toBeNull();
+  });
+
   it("disables send button when input is empty", () => {
     render(<InputBar onSendMessage={vi.fn()} />);
     const sendBtn = screen.getByRole("button", { name: "Send message" });

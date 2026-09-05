@@ -1,5 +1,7 @@
 """Real-time WebSocket streaming route with persistence and NLP input normalization."""
 
+import asyncio
+import contextlib
 import json
 import uuid
 from typing import Annotated, Any, Literal
@@ -124,7 +126,8 @@ async def websocket_chat_endpoint(
     provider: AIProvider = get_ai_provider(settings)
     db_manager = get_db_manager(settings)
     nlp_service = get_nlp_service()
-    active_stream: bool = False
+
+    interrupt_event = asyncio.Event()
 
     from mj.confirmation.events import register_confirmation_listener, unregister_confirmation_listener
     from mj.execution.events import register_execution_listener, unregister_execution_listener
@@ -138,22 +141,55 @@ async def websocket_chat_endpoint(
     register_execution_listener(ws_event_forwarder)
     register_confirmation_listener(ws_event_forwarder)
 
+    incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    async def frame_reader() -> None:
+        """Own the socket read so an INTERRUPT is seen the moment it arrives.
+
+        Handling a request takes seconds - tool execution, then token streaming. If the
+        same loop also owned the read, an interrupt would sit unread until the very work
+        it was meant to stop had already finished. Interrupts are acted on here directly;
+        everything else is queued for the processing loop below.
+        """
+        try:
+            while True:
+                raw_text = await websocket.receive_text()
+                try:
+                    raw_data = json.loads(raw_text)
+                except json.JSONDecodeError:
+                    await websocket.send_json(
+                        WSErrorMessage(
+                            request_id="unknown",
+                            error=WSErrorDetail(
+                                code="INVALID_JSON",
+                                message="Invalid JSON payload sent to WebSocket.",
+                            ),
+                        ).model_dump()
+                    )
+                    continue
+
+                if raw_data.get("type") == "INTERRUPT":
+                    interrupt_event.set()
+                    log_session_activity(
+                        session_id="default-session",
+                        event="WS_INTERRUPT",
+                        details=f"req_id={raw_data.get('request_id', 'unknown')}",
+                    )
+                    continue
+
+                await incoming.put(raw_data)
+        except WebSocketDisconnect:
+            logger.info("WebSocket client disconnected from /ws")
+        finally:
+            await incoming.put(None)  # release the processing loop
+
+    reader_task: asyncio.Task[None] = asyncio.create_task(frame_reader())
+
     try:
         while True:
-            raw_text = await websocket.receive_text()
-            try:
-                raw_data = json.loads(raw_text)
-            except json.JSONDecodeError:
-                await websocket.send_json(
-                    WSErrorMessage(
-                        request_id="unknown",
-                        error=WSErrorDetail(
-                            code="INVALID_JSON",
-                            message="Invalid JSON payload sent to WebSocket.",
-                        ),
-                    ).model_dump()
-                )
-                continue
+            raw_data = await incoming.get()
+            if raw_data is None:
+                break
 
             msg_type = raw_data.get("type")
 
@@ -172,19 +208,8 @@ async def websocket_chat_endpoint(
                     )
                     continue
 
-                if active_stream:
-                    await websocket.send_json(
-                        WSErrorMessage(
-                            request_id=user_input.request_id,
-                            error=WSErrorDetail(
-                                code="STREAM_BUSY",
-                                message="A stream is already active for this session. Wait for completion.",
-                            ),
-                        ).model_dump()
-                    )
-                    continue
-
-                active_stream = True
+                # A stop pressed after the previous answer finished must not kill this one.
+                interrupt_event.clear()
                 req_id = user_input.request_id
                 session_id = user_input.session_id or "default-session"
 
@@ -212,7 +237,6 @@ async def websocket_chat_endpoint(
                             ),
                         ).model_dump()
                     )
-                    active_stream = False
                     continue
 
                 # 2. Context & Reference Tracking (Step 1.3)
@@ -289,6 +313,14 @@ async def websocket_chat_endpoint(
                     working_context=working_context_manager.get(session_id),
                 )
 
+                if interrupt_event.is_set():
+                    # Interrupted while the agent was still working. Whatever tool was
+                    # mid-execution was allowed to finish - stopping a half-written file
+                    # is worse than a wasted step - but MJ stays silent rather than
+                    # answering something the user already moved on from.
+                    await websocket.send_json(WSResponseCompleteMessage(request_id=req_id).model_dump())
+                    continue
+
                 accumulated_chunks: list[str] = []
                 stream_filter = StreamTextFilter()
 
@@ -309,8 +341,12 @@ async def websocket_chat_endpoint(
                             stream=True,
                         )
 
-                        # Stream chunks incrementally
+                        # Stream chunks incrementally, stopping the moment the user interrupts.
+                        interrupted = False
                         async for chunk in provider.stream(ai_req):
+                            if interrupt_event.is_set():
+                                interrupted = True
+                                break
                             safe_chunk = stream_filter.feed(chunk)
                             if not accumulated_chunks:
                                 safe_chunk = safe_chunk.lstrip()
@@ -323,10 +359,16 @@ async def websocket_chat_endpoint(
                         trailing = stream_filter.flush()
                         if trailing:
                             accumulated_chunks.append(trailing)
-                            await websocket.send_json(WSTextDeltaMessage(request_id=req_id, content=trailing).model_dump())
+                            await websocket.send_json(
+                                WSTextDeltaMessage(request_id=req_id, content=trailing).model_dump()
+                            )
 
                         completed_content = sanitize_ai_text("".join(accumulated_chunks))
                         if not completed_content:
+                            if interrupted:
+                                # Stopped before the first token - nothing said, nothing wrong.
+                                await websocket.send_json(WSResponseCompleteMessage(request_id=req_id).model_dump())
+                                continue
                             await websocket.send_json(
                                 WSErrorMessage(
                                     request_id=req_id,
@@ -356,7 +398,9 @@ async def websocket_chat_endpoint(
                             except Exception:
                                 logger.exception("Failed to persist assistant message in Transaction 2")
 
-                            context_manager.record_assistant_turn(session_id=session_id, assistant_text=completed_content)
+                            context_manager.record_assistant_turn(
+                                session_id=session_id, assistant_text=completed_content
+                            )
                             working_context_manager.record_assistant_response(
                                 session_id=session_id, assistant_text=completed_content
                             )
@@ -402,7 +446,9 @@ async def websocket_chat_endpoint(
                             except Exception:
                                 logger.exception("Failed to persist assistant message in Transaction 2")
 
-                            context_manager.record_assistant_turn(session_id=session_id, assistant_text=completed_content)
+                            context_manager.record_assistant_turn(
+                                session_id=session_id, assistant_text=completed_content
+                            )
                             working_context_manager.record_assistant_response(
                                 session_id=session_id, assistant_text=completed_content
                             )
@@ -436,14 +482,6 @@ async def websocket_chat_endpoint(
                             ),
                         ).model_dump()
                     )
-                finally:
-                    active_stream = False
-
-            elif msg_type == "INTERRUPT":
-                req_id = raw_data.get("request_id", "unknown")
-                log_session_activity(session_id="default-session", event="WS_INTERRUPT", details=f"req_id={req_id}")
-                active_stream = False
-
             else:
                 await websocket.send_json(
                     WSErrorMessage(
@@ -460,5 +498,8 @@ async def websocket_chat_endpoint(
     except Exception:
         logger.exception("Unhandled error on WebSocket connection")
     finally:
+        reader_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reader_task
         unregister_execution_listener(ws_event_forwarder)
         unregister_confirmation_listener(ws_event_forwarder)

@@ -12,7 +12,7 @@ import "./App.css";
 
 export function App() {
   const { connectionStatus, backendInfo, lastError, checkStatus } = useBackendStatus();
-  const { sendStreamingMessage, isStreaming, isLoading } = useWebSocket();
+  const { sendStreamingMessage, interrupt, isStreaming, isLoading } = useWebSocket();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const messages = useChatStore((s) => s.messages);
@@ -71,6 +71,7 @@ export function App() {
         footer={
           <InputBar
             onSendMessage={handleSendMessage}
+            onInterrupt={interrupt}
             disabled={connectionStatus === "DISCONNECTED"}
             isLoading={isBusy}
             placeholder={

@@ -674,6 +674,23 @@ body, html, #root {
   cursor: not-allowed;
 }
 
+.stop-button {
+  background: transparent;
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  padding: 0.6rem 1.5rem;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.stop-button:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: #ef4444;
+}
+
 /* Settings */
 .settings-open-btn {
   background: transparent;
