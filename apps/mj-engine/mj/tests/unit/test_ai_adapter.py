@@ -211,3 +211,106 @@ async def test_health_check_states(mock_httpx_client):
     status = await empty_adapter.health_check()
     assert status.status == "CONFIG_ERROR"
     assert status.reachable is False
+
+
+@pytest.mark.asyncio
+async def test_list_models_returns_real_discovered_models_with_real_capabilities(mock_httpx_client):
+    """A real OpenAI-compatible /v1/models reply is parsed into real,
+    classified DiscoveredModel entries — previously this body was fetched
+    by health_check and immediately discarded."""
+    mock_httpx_client.get.return_value = httpx.Response(
+        200,
+        json={
+            "object": "list",
+            "data": [
+                {"id": "qwen3:14b", "object": "model"},
+                {"id": "gemma3:12b", "object": "model"},
+            ],
+        },
+        request=httpx.Request("GET", "http://ai.local/v1/models"),
+    )
+    adapter = SelfHostedAIAdapter(base_url="http://ai.local/v1", client=mock_httpx_client)
+
+    models = await adapter.list_models()
+
+    assert [m.id for m in models] == ["qwen3:14b", "gemma3:12b"]
+    assert models[0].capabilities.reasoning == "STRONG"
+    assert models[1].capabilities.reasoning == "BASIC"
+
+
+@pytest.mark.asyncio
+async def test_list_models_reports_no_real_models_honestly_when_unreachable(mock_httpx_client):
+    """Never raises — a genuinely unreachable endpoint is an empty real
+    list, the same honest-discovery contract health_check already holds
+    itself to."""
+    mock_httpx_client.get.side_effect = httpx.ConnectError("Refused")
+    adapter = SelfHostedAIAdapter(base_url="http://ai.local/v1", client=mock_httpx_client)
+
+    assert await adapter.list_models() == []
+
+
+@pytest.mark.asyncio
+async def test_list_models_reports_no_real_models_honestly_on_auth_failure(mock_httpx_client):
+    mock_httpx_client.get.return_value = httpx.Response(
+        401, text="Unauthorized", request=httpx.Request("GET", "http://ai.local/v1/models")
+    )
+    adapter = SelfHostedAIAdapter(base_url="http://ai.local/v1", api_key="wrong", client=mock_httpx_client)
+
+    assert await adapter.list_models() == []
+
+
+@pytest.mark.asyncio
+async def test_list_models_reports_no_real_models_honestly_on_malformed_reply(mock_httpx_client):
+    mock_httpx_client.get.return_value = httpx.Response(
+        200, json={"unexpected": "shape"}, request=httpx.Request("GET", "http://ai.local/v1/models")
+    )
+    adapter = SelfHostedAIAdapter(base_url="http://ai.local/v1", client=mock_httpx_client)
+
+    assert await adapter.list_models() == []
+
+
+@pytest.mark.asyncio
+async def test_list_models_is_empty_when_ai_base_url_is_not_configured(mock_httpx_client):
+    adapter = SelfHostedAIAdapter(base_url="", client=mock_httpx_client)
+
+    assert await adapter.list_models() == []
+    mock_httpx_client.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_model_info_includes_real_capability_flags_for_the_configured_default_model(
+    mock_httpx_client,
+):
+    """Closes the gap AIProvider.get_model_info's own docstring always
+    promised ("capability flags") but the adapter never actually
+    populated."""
+    mock_httpx_client.get.return_value = httpx.Response(
+        200,
+        json={"object": "list", "data": [{"id": "qwen3:14b", "object": "model"}]},
+        request=httpx.Request("GET", "http://ai.local/v1/models"),
+    )
+    adapter = SelfHostedAIAdapter(base_url="http://ai.local/v1", default_model="qwen3:14b", client=mock_httpx_client)
+
+    info = await adapter.get_model_info()
+
+    assert info["reachable"] is True
+    assert info["available_models"] == [{"id": "qwen3:14b", "capabilities": {"reasoning": "STRONG"}}]
+    assert info["capabilities"] == {"reasoning": "STRONG"}
+    # The real optimization this test locks in: health status and the model
+    # list both come from one real GET, not two separate real round trips.
+    mock_httpx_client.get.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_get_model_info_reports_no_capabilities_honestly_when_unreachable(mock_httpx_client):
+    """Never fabricates a capability for a default model it could not
+    actually discover — an unreachable endpoint means genuinely unknown,
+    not a guessed BASIC."""
+    mock_httpx_client.get.side_effect = httpx.ConnectError("Refused")
+    adapter = SelfHostedAIAdapter(base_url="http://ai.local/v1", client=mock_httpx_client)
+
+    info = await adapter.get_model_info()
+
+    assert info["reachable"] is False
+    assert info["available_models"] == []
+    assert info["capabilities"] is None

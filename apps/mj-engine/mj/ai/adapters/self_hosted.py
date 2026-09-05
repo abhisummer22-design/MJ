@@ -14,6 +14,7 @@ from mj.ai.base import (
     AIResponse,
     ChatMessagePayload,
 )
+from mj.ai.capabilities import DiscoveredModel, classify_model
 from mj.core.config import Settings, get_settings
 from mj.core.errors import (
     AIAuthException,
@@ -88,6 +89,11 @@ class SelfHostedAIAdapter(AIProvider):
             return f"{self.base_url}/chat/completions"
         else:
             return f"{self.base_url}/v1/chat/completions"
+
+    def _get_models_url(self) -> str:
+        if not self.base_url:
+            raise AIConfigException("AI_BASE_URL is not configured.")
+        return f"{self.base_url}/models" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/models"
 
     def _normalize_request(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AIRequest:
         if isinstance(request, AIRequest):
@@ -277,60 +283,131 @@ class SelfHostedAIAdapter(AIProvider):
             if should_close:
                 await client.aclose()
 
-    async def health_check(self) -> AIHealthStatus:
-        """Probe AI endpoint to verify connectivity and readiness."""
+    async def _discover(self) -> tuple[AIHealthStatus, list[DiscoveredModel]]:
+        """One real `GET /v1/models` probe, producing both the health
+        classification and the classified model list from a single
+        network round trip.
+
+        `health_check` and `list_models` are kept as separate public
+        methods with their existing, independent contracts — each still
+        makes its own real call when invoked on its own. This shared
+        helper only exists so a caller that genuinely needs *both*
+        results at once (`get_model_info`) pays for one real request
+        instead of two identical ones back to back.
+        """
         if not self.base_url:
-            return AIHealthStatus(
-                status="CONFIG_ERROR",
-                reachable=False,
-                details="AI_BASE_URL is not configured.",
+            return (
+                AIHealthStatus(
+                    status="CONFIG_ERROR",
+                    reachable=False,
+                    details="AI_BASE_URL is not configured.",
+                ),
+                [],
             )
 
         client = self._get_client()
         should_close = self._custom_client is None
-
-        models_url = f"{self.base_url}/models" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/models"
         headers = self._get_headers()
 
         try:
-            resp = await client.get(models_url, headers=headers)
-            if resp.status_code == 200:
-                return AIHealthStatus(
-                    status="ONLINE",
-                    reachable=True,
-                    model=self.default_model,
-                    details="AI endpoint operational and reachable.",
-                )
-            if resp.status_code in (401, 403):
-                return AIHealthStatus(
-                    status="AUTH_FAILED",
-                    reachable=False,
-                    details="Authentication failed (401/403). Check AI_API_KEY.",
-                )
-            return AIHealthStatus(
-                status="INVALID_RESPONSE",
-                reachable=False,
-                details=f"Unexpected status code {resp.status_code} from probe.",
-            )
+            resp = await client.get(self._get_models_url(), headers=headers)
         except (httpx.ConnectError, httpx.NetworkError):
-            return AIHealthStatus(
-                status="OFFLINE",
-                reachable=False,
-                details=f"Could not connect to {self.base_url}. Verify Tailscale/server.",
+            return (
+                AIHealthStatus(
+                    status="OFFLINE",
+                    reachable=False,
+                    details=f"Could not connect to {self.base_url}. Verify Tailscale/server.",
+                ),
+                [],
             )
         except httpx.TimeoutException:
-            return AIHealthStatus(
-                status="TIMEOUT",
-                reachable=False,
-                details="Health check request timed out.",
+            return (
+                AIHealthStatus(
+                    status="TIMEOUT",
+                    reachable=False,
+                    details="Health check request timed out.",
+                ),
+                [],
             )
         finally:
             if should_close:
                 await client.aclose()
 
+        if resp.status_code in (401, 403):
+            return (
+                AIHealthStatus(
+                    status="AUTH_FAILED",
+                    reachable=False,
+                    details="Authentication failed (401/403). Check AI_API_KEY.",
+                ),
+                [],
+            )
+        if resp.status_code != 200:
+            return (
+                AIHealthStatus(
+                    status="INVALID_RESPONSE",
+                    reachable=False,
+                    details=f"Unexpected status code {resp.status_code} from probe.",
+                ),
+                [],
+            )
+
+        health = AIHealthStatus(
+            status="ONLINE",
+            reachable=True,
+            model=self.default_model,
+            details="AI endpoint operational and reachable.",
+        )
+
+        try:
+            data = resp.json()
+        except (ValueError, TypeError) as err:
+            logger.warning("Model discovery: invalid JSON from endpoint (%s) — reporting no real models.", err)
+            return health, []
+
+        entries = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return health, []
+
+        models: list[DiscoveredModel] = []
+        for entry in entries:
+            model_id = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(model_id, str) and model_id:
+                models.append(classify_model(model_id))
+        return health, models
+
+    async def health_check(self) -> AIHealthStatus:
+        """Probe AI endpoint to verify connectivity and readiness."""
+        health, _ = await self._discover()
+        return health
+
+    async def list_models(self) -> list[DiscoveredModel]:
+        """Real, live model discovery — the real listed models, each
+        classified for real capabilities (`mj.ai.capabilities`).
+
+        Never raises: a genuinely unreachable/misconfigured endpoint, an
+        auth failure, or a malformed reply all honestly return an empty
+        list — the same "discovery never blocks or crashes the caller"
+        contract `health_check` already holds itself to, just applied to
+        the model list instead of the bare up/down status.
+        """
+        _, models = await self._discover()
+        return models
+
     async def get_model_info(self) -> dict[str, Any]:
-        """Return safe model metadata without credentials."""
-        health = await self.health_check()
+        """Return safe model metadata without credentials — including
+        the real capability flags this method's own docstring on
+        `AIProvider` always promised but never actually populated: the
+        real discovered model list, and the real reasoning tier for
+        whichever of those is the currently-configured default model.
+
+        Makes exactly one real discovery call (`_discover`) rather than
+        probing `health_check` and `list_models` back to back — both
+        need the same real `/v1/models` reply, so fetching it twice
+        would double this method's real network cost for nothing.
+        """
+        health, models = await self._discover()
+        default_entry = next((m for m in models if m.id == self.default_model), None)
         return {
             "configured": bool(self.base_url),
             "model": self.default_model,
@@ -338,4 +415,6 @@ class SelfHostedAIAdapter(AIProvider):
             "reachable": health.reachable,
             "timeout": self.timeout,
             "max_retries": self.max_retries,
+            "available_models": [m.model_dump() for m in models],
+            "capabilities": default_entry.capabilities.model_dump() if default_entry else None,
         }
