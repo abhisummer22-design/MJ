@@ -147,6 +147,9 @@ async def post_chat(
 
     assistant_text: str = ""
     finish_reason: str | None = "stop"
+    # Which model actually produced the reply - a fallback provider answers with its own
+    # model, not the configured AI_MODEL, so this is only known after the call returns.
+    answering_model: str = settings.AI_MODEL or "qwen3:14b"
 
     if agent_result.status == AgentStatus.COMPLETED and not agent_result.task_id:
         # Conversational / informational request: generate through LLM provider
@@ -166,6 +169,7 @@ async def post_chat(
         if not assistant_text:
             raise AIInvalidResponseException("AI provider returned no usable content for this request.")
         finish_reason = ai_res.finish_reason
+        answering_model = ai_res.model or answering_model
     elif agent_result.status == AgentStatus.WAITING_CONFIRMATION:
         assistant_text = f"Action requires your confirmation: {agent_result.summary}"
     elif agent_result.status in (AgentStatus.ABORTED, AgentStatus.FAILED):
@@ -198,7 +202,7 @@ async def post_chat(
             role="assistant",
             content=assistant_text,
         ),
-        model=settings.AI_MODEL or "qwen3:14b",
+        model=answering_model,
         finish_reason=finish_reason,
         truncated=is_truncated(finish_reason),
     )

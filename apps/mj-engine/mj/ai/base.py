@@ -31,7 +31,14 @@ class AIResponse(BaseModel):
     content: str = Field(..., description="Generated text content from the assistant")
     model: str = Field(..., description="Model identifier that produced the response")
     finish_reason: str | None = Field(default=None, description="Reason generation finished")
-    usage: dict[str, int] | None = Field(default=None, description="Token usage statistics")
+    usage: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Raw token usage statistics from the provider. Kept as Any-valued because "
+            "providers vary: some send only integer token counts, others (e.g. Groq) add "
+            "float timing fields and nested breakdown objects in the same dict."
+        ),
+    )
     raw_metadata: dict[str, Any] | None = Field(default=None, description="Raw provider metadata")
 
 

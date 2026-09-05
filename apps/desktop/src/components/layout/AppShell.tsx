@@ -9,6 +9,7 @@ interface AppShellProps {
   lastError: string | null;
   onRefreshStatus: () => void;
   onDismissError: () => void;
+  onOpenSettings: () => void;
   children: React.ReactNode;
   footer: React.ReactNode;
 }
@@ -19,6 +20,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   lastError,
   onRefreshStatus,
   onDismissError,
+  onOpenSettings,
   children,
   footer,
 }) => {
@@ -35,6 +37,15 @@ export const AppShell: React.FC<AppShellProps> = ({
             backendInfo={backendInfo}
             onRefresh={onRefreshStatus}
           />
+          <button
+            type="button"
+            className="settings-open-btn"
+            onClick={onOpenSettings}
+            title="AI provider settings"
+            aria-label="Open AI provider settings"
+          >
+            ⚙
+          </button>
         </div>
       </header>
 

@@ -58,6 +58,25 @@ export interface SessionHistoryResponse {
   messages: MessageHistoryItem[];
 }
 
+export interface ProviderKeyInfo {
+  configured: boolean;
+  key_preview: string | null;
+  base_url: string;
+  model: string;
+}
+
+export interface AIKeysStatusResponse {
+  primary: ProviderKeyInfo;
+  groq: ProviderKeyInfo;
+  gemini: ProviderKeyInfo;
+}
+
+export interface UpdateAIKeysPayload {
+  primary_api_key?: string;
+  groq_api_key?: string;
+  gemini_api_key?: string;
+}
+
 export interface ApiErrorDetail {
   code: string;
   message: string;

@@ -79,6 +79,33 @@ class Settings(BaseSettings):
         ),
     )
 
+    # AI Fallback Providers - used when the primary AI_BASE_URL endpoint is unreachable
+    # (e.g. the local self-hosted gateway isn't running). Each is optional independently;
+    # only providers with an API key set are added to the fallback chain.
+    AI_GROQ_API_KEY: str | None = Field(default=None, description="API key for Groq Cloud fallback")
+    AI_GROQ_BASE_URL: str = Field(
+        default="https://api.groq.com/openai/v1",
+        description="Groq OpenAI-compatible base URL",
+    )
+    AI_GROQ_MODEL: str = Field(default="openai/gpt-oss-120b", description="Groq fallback model identifier")
+
+    AI_GEMINI_API_KEY: str | None = Field(default=None, description="API key for Google Gemini fallback")
+    AI_GEMINI_BASE_URL: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta/openai",
+        description="Gemini OpenAI-compatible base URL",
+    )
+    AI_GEMINI_MODEL: str = Field(default="gemini-3.6-flash", description="Gemini fallback model identifier")
+
+    AI_PROVIDER_ORDER: str = Field(
+        default="primary,groq,gemini",
+        description=(
+            "Comma-separated try-order for AI providers, e.g. 'gemini,groq,primary' to try "
+            "Gemini first. 'primary' names the local self-hosted gateway slot specifically - "
+            "it's a fixed identifier, not a claim about position. A named provider with no "
+            "key configured (groq/gemini) is skipped; unknown names are ignored."
+        ),
+    )
+
     # Browser Automation Settings (Phase 2.16)
     BROWSER_TYPE: str = Field(
         default="chromium",

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useBackendStatus } from "./hooks/useBackendStatus";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { useChatStore } from "./state/chatStore";
@@ -7,11 +7,13 @@ import { AppShell } from "./components/layout/AppShell";
 import { ChatArea } from "./components/chat/ChatArea";
 import { InputBar } from "./components/chat/InputBar";
 import { ConfirmationModal } from "./components/confirmation/ConfirmationModal";
+import { SettingsPanel } from "./components/settings/SettingsPanel";
 import "./App.css";
 
 export function App() {
   const { connectionStatus, backendInfo, lastError, checkStatus } = useBackendStatus();
   const { sendStreamingMessage, isStreaming, isLoading } = useWebSocket();
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const messages = useChatStore((s) => s.messages);
   const loadMessages = useChatStore((s) => s.loadMessages);
@@ -65,6 +67,7 @@ export function App() {
         lastError={lastError}
         onRefreshStatus={checkStatus}
         onDismissError={handleDismissError}
+        onOpenSettings={() => setSettingsOpen(true)}
         footer={
           <InputBar
             onSendMessage={handleSendMessage}
@@ -83,6 +86,7 @@ export function App() {
         <ChatArea messages={messages} isLoading={isLoading && !isStreaming} />
       </AppShell>
       <ConfirmationModal confirmations={pendingConfirmations} />
+      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   );
 }

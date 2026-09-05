@@ -12,6 +12,8 @@ import type {
   MessageRole,
   ApiErrorResponse,
   ConfirmationItem,
+  AIKeysStatusResponse,
+  UpdateAIKeysPayload,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -171,6 +173,23 @@ export class ApiClient {
     return this.request<ConfirmationItem>(`/confirmations/${encodeURIComponent(confirmationId)}/reject`, {
       method: "POST",
       body: JSON.stringify({ resolved_by: resolvedBy }),
+    });
+  }
+
+  /**
+   * Fetch which AI providers have an API key configured (masked, never the raw key).
+   */
+  public async getAIKeysStatus(): Promise<AIKeysStatusResponse> {
+    return this.request<AIKeysStatusResponse>("/settings/ai-keys");
+  }
+
+  /**
+   * Update one or more AI provider API keys. Applied live, no restart needed.
+   */
+  public async updateAIKeys(payload: UpdateAIKeysPayload): Promise<AIKeysStatusResponse> {
+    return this.request<AIKeysStatusResponse>("/settings/ai-keys", {
+      method: "PUT",
+      body: JSON.stringify(payload),
     });
   }
 }

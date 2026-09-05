@@ -80,12 +80,17 @@ class SelfHostedAIAdapter(AIProvider):
             headers["Authorization"] = f"Bearer {self.api_key.strip()}"
         return headers
 
+    def _has_versioned_path(self) -> bool:
+        # Covers both "/v1" (local gateway, Groq: .../openai/v1) and "/v1beta/openai"
+        # (Gemini's OpenAI-compat surface) - either way the base_url already has its
+        # own version segment and must not get a second "/v1/" inserted before the route.
+        return "/v1" in self.base_url
+
     def _get_chat_url(self) -> str:
         if not self.base_url:
             raise AIConfigException("AI_BASE_URL is not configured.")
 
-        # Ensure /v1/chat/completions or /chat/completions structure
-        if self.base_url.endswith("/v1") or "/v1/" in self.base_url:
+        if self._has_versioned_path():
             return f"{self.base_url}/chat/completions"
         else:
             return f"{self.base_url}/v1/chat/completions"
@@ -93,7 +98,7 @@ class SelfHostedAIAdapter(AIProvider):
     def _get_models_url(self) -> str:
         if not self.base_url:
             raise AIConfigException("AI_BASE_URL is not configured.")
-        return f"{self.base_url}/models" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/models"
+        return f"{self.base_url}/models" if self._has_versioned_path() else f"{self.base_url}/v1/models"
 
     def _normalize_request(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AIRequest:
         if isinstance(request, AIRequest):
@@ -174,7 +179,12 @@ class SelfHostedAIAdapter(AIProvider):
                             f"AI provider server error ({resp.status_code}): {resp.text[:200]}"
                         )
 
-                    resp.raise_for_status()
+                    if resp.status_code >= 400:
+                        error_detail = resp.text[:200]
+                        logger.error("AI provider returned unexpected status %d: %s", resp.status_code, error_detail)
+                        raise AIRequestException(
+                            f"AI provider returned unexpected status {resp.status_code}: {error_detail}"
+                        )
 
                     try:
                         data = resp.json()

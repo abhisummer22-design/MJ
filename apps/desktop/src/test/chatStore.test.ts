@@ -76,6 +76,30 @@ describe("useChatStore Zustand State", () => {
     expect(state.messages[0].content).toBe("Hello from MJ!");
   });
 
+  it("fills an empty streaming bubble with the error on stream failure", () => {
+    const streamId = "stream-msg-002";
+    useChatStore.getState().startStreamingAssistantMessage(streamId);
+
+    useChatStore.getState().finishStreamingWithError(streamId, "Stream disconnected: All connection attempts failed");
+
+    const state = useChatStore.getState();
+    expect(state.isStreaming).toBe(false);
+    expect(state.streamingMessageId).toBeNull();
+    expect(state.messages[0].content).toBe("⚠️ Stream disconnected: All connection attempts failed");
+    expect(state.messages[0].isStreaming).toBe(false);
+  });
+
+  it("preserves already-streamed text instead of overwriting it with the error", () => {
+    const streamId = "stream-msg-003";
+    useChatStore.getState().startStreamingAssistantMessage(streamId);
+    useChatStore.getState().appendStreamingDelta(streamId, "Partial answer");
+
+    useChatStore.getState().finishStreamingWithError(streamId, "Stream disconnected: All connection attempts failed");
+
+    const state = useChatStore.getState();
+    expect(state.messages[0].content).toBe("Partial answer");
+  });
+
   it("updates loading state", () => {
     expect(useChatStore.getState().isLoading).toBe(false);
     useChatStore.getState().setLoading(true);

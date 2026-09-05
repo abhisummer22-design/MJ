@@ -34,6 +34,7 @@ interface ChatState {
   startStreamingAssistantMessage: (id: string) => ChatMessage;
   appendStreamingDelta: (id: string, delta: string) => void;
   finishStreaming: (id: string, truncated?: boolean) => void;
+  finishStreamingWithError: (id: string, errorMessage: string) => void;
   setLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
@@ -112,6 +113,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((state) => ({
       messages: state.messages.map((msg) =>
         msg.id === id ? { ...msg, isStreaming: false, truncated } : msg
+      ),
+      isStreaming: false,
+      streamingMessageId: null,
+      isLoading: false,
+    }));
+  },
+
+  finishStreamingWithError: (id: string, errorMessage: string) => {
+    set((state) => ({
+      // If some text already streamed in before the error, keep it as-is - only an
+      // empty bubble (error hit before any token arrived) gets the error text, so a
+      // partially-completed answer is never overwritten with the error message.
+      messages: state.messages.map((msg) =>
+        msg.id === id ? { ...msg, content: msg.content || `⚠️ ${errorMessage}`, isStreaming: false } : msg
       ),
       isStreaming: false,
       streamingMessageId: null,

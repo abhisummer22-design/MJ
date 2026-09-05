@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from mj.ai.adapters.self_hosted import SelfHostedAIAdapter
+from mj.ai import get_ai_provider
 from mj.core.config import Settings, get_settings
 from mj.security.auth import require_auth
 
@@ -32,14 +32,11 @@ async def get_status(settings: Annotated[Settings, Depends(get_current_settings)
     """Return backend service status without leaking any secrets or credentials."""
     ai_reachable = False
     if settings.is_ai_configured:
-        adapter = SelfHostedAIAdapter(
-            base_url=settings.AI_BASE_URL,
-            api_key=settings.AI_API_KEY,
-            default_model=settings.AI_MODEL,
-            timeout=min(settings.AI_TIMEOUT, 3),  # Quick probe for status
-            max_retries=0,
-        )
-        health = await adapter.health_check()
+        # Same provider chain real chat requests use (mj.ai.get_ai_provider) - a fallback
+        # (Groq/Gemini) being reachable must report the badge as online too, not just the
+        # primary self-hosted endpoint.
+        provider = get_ai_provider(settings, timeout_override=3)
+        health = await provider.health_check()
         ai_reachable = health.reachable
 
     return StatusResponse(

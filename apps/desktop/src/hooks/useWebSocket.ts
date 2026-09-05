@@ -13,6 +13,7 @@ export function useWebSocket() {
     startStreamingAssistantMessage,
     appendStreamingDelta,
     finishStreaming,
+    finishStreamingWithError,
     setLoading,
     setError,
     addConfirmation,
@@ -85,7 +86,7 @@ export function useWebSocket() {
         case "ERROR":
           setError(message.error.message);
           if (activeReqIdRef.current) {
-            finishStreaming(activeReqIdRef.current);
+            finishStreamingWithError(activeReqIdRef.current, message.error.message);
             activeReqIdRef.current = null;
           }
           setLoading(false);
@@ -95,6 +96,7 @@ export function useWebSocket() {
     [
       startStreamingAssistantMessage,
       appendStreamingDelta,
+      finishStreamingWithError,
       finishStreaming,
       addConfirmation,
       removeConfirmation,
