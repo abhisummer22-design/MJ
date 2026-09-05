@@ -9,6 +9,14 @@ from mj.ai.base import (
     BaseAIProvider,
     ChatMessagePayload,
 )
+from mj.ai.capabilities import (
+    CapabilityLevel,
+    DiscoveredModel,
+    ModelCapabilities,
+    classify_model,
+    is_known_reasoning_model,
+    reasoning_level,
+)
 from mj.ai.prompt import (
     MJ_IDENTITY_NAME,
     MJ_SYSTEM_PROMPT,
@@ -44,13 +52,19 @@ __all__ = [
     "AIRequest",
     "AIResponse",
     "BaseAIProvider",
+    "CapabilityLevel",
     "ChatMessagePayload",
+    "DiscoveredModel",
+    "ModelCapabilities",
     "SelfHostedAIAdapter",
     "StreamTextFilter",
     "build_chat_messages",
     "build_system_prompt",
+    "classify_model",
     "get_ai_provider",
+    "is_known_reasoning_model",
     "is_renderable",
     "is_truncated",
+    "reasoning_level",
     "sanitize_ai_text",
 ]
