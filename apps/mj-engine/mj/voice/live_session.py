@@ -29,6 +29,7 @@ from mj.agent.models import AgentStatus
 from mj.core.config import Settings, get_settings
 from mj.core.logging import get_logger
 from mj.core.session_logger import log_session_activity
+from mj.persistence.database import DatabaseManager
 from mj.tools.registry import get_default_tool_registry
 from mj.voice.tool_bridge import build_function_declarations, gemini_name_to_mj
 from mj.voice.tool_executor import execute_voice_tool_call
@@ -49,6 +50,13 @@ SYSTEM_INSTRUCTION = (
     "Apna naam hamesha MJ hi batao, kisi aur company ya model ka naam mat lo."
 )
 
+# Unlike text chat's build_chat_messages(), Live's system_instruction is fixed for the
+# whole connection - there is no per-turn hook to refresh it mid-session. So remembered
+# facts are fetched once, before connecting, and appended as one short sentence: this
+# still pays the same per-turn prefill cost that made SYSTEM_INSTRUCTION itself short by
+# design, so it stays terse and capped to a handful of facts rather than a full block.
+_MEMORY_CONTEXT_LIMIT = 5
+
 VoiceEventType = Literal[
     "audio", "transcript_user", "transcript_assistant", "tool_status", "interrupted", "turn_complete", "error"
 ]
@@ -60,6 +68,14 @@ class VoiceEvent:
     data: bytes | None = None
     text: str | None = None
     detail: dict[str, Any] = field(default_factory=dict)
+
+
+def _format_memory_block(memory_context: list[dict[str, Any]]) -> str:
+    """Render remembered facts as one short, appendable sentence for SYSTEM_INSTRUCTION."""
+    if not memory_context:
+        return ""
+    facts = "; ".join(item["content"] for item in memory_context)
+    return f" Known facts about the user: {facts}."
 
 
 def _tool_result_payload(result: Any) -> dict[str, Any]:
@@ -80,15 +96,63 @@ def _tool_result_payload(result: Any) -> dict[str, Any]:
 class LiveVoiceSession:
     """One Gemini Live connection for one MJ voice conversation."""
 
-    def __init__(self, session_id: str, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        settings: Settings | None = None,
+        db_manager: DatabaseManager | None = None,
+    ) -> None:
         self.session_id = session_id
         self._settings = settings or get_settings()
+        self._db_manager = db_manager
         self._request_counter = 0
         self._last_user_speech_at: float | None = None
+        self._pending_user_transcript: list[str] = []
+        self._background_tasks: set[asyncio.Task[None]] = set()
 
     def _next_request_id(self) -> str:
         self._request_counter += 1
         return f"voice-{self.session_id}-{self._request_counter}"
+
+    def _get_db_manager(self) -> DatabaseManager:
+        if self._db_manager is None:
+            from mj.persistence.database import get_db_manager
+
+            self._db_manager = get_db_manager(self._settings)
+        return self._db_manager
+
+    def _run_in_background(self, coro: Any) -> None:
+        """Fire-and-forget a coroutine, keeping a reference so it isn't garbage
+        collected mid-flight, and tracked so run() can wait for it on shutdown."""
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _fetch_memory_context(self) -> list[dict[str, Any]]:
+        """Fetch a short list of known facts to bake into this session's system
+        instruction. Best-effort: a failure here must not block the voice session."""
+        try:
+            from mj.memory.manager import get_memory_manager
+
+            async with self._get_db_manager().session() as db:
+                return await get_memory_manager().get_memory_context(query="", db=db, limit=_MEMORY_CONTEXT_LIMIT)
+        except Exception:
+            logger.warning("Failed to fetch memory context for voice session", exc_info=True)
+            return []
+
+    async def _capture_memory(self, text: str) -> None:
+        """Store an explicit memory statement from a completed user turn, if any.
+
+        Runs in the background (see _run_in_background) - this only affects future
+        turns/sessions, so it must never add latency to the current reply.
+        """
+        try:
+            from mj.memory.manager import get_memory_manager
+
+            async with self._get_db_manager().session() as db:
+                await get_memory_manager().process_explicit_memory(text=text, db=db)
+        except Exception:
+            logger.warning("Failed to process voice memory candidate", exc_info=True)
 
     def _log_timing(self, event: str, details: str) -> None:
         """Timing goes to the session log file, not stdout.
@@ -99,14 +163,14 @@ class LiveVoiceSession:
         """
         log_session_activity(session_id=self.session_id, event=event, details=details)
 
-    def _build_config(self) -> types.LiveConnectConfig:
+    def _build_config(self, memory_context: list[dict[str, Any]] | None = None) -> types.LiveConnectConfig:
         declarations = build_function_declarations(get_default_tool_registry())
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE_NAME))
             ),
-            system_instruction=SYSTEM_INSTRUCTION,
+            system_instruction=SYSTEM_INSTRUCTION + _format_memory_block(memory_context or []),
             tools=[types.Tool(function_declarations=declarations)],
             thinking_config=types.ThinkingConfig(thinking_budget=0),
             output_audio_transcription=types.AudioTranscriptionConfig(),
@@ -137,7 +201,8 @@ class LiveVoiceSession:
             return
 
         client = genai.Client(api_key=api_key)
-        config = self._build_config()
+        memory_context = await self._fetch_memory_context()
+        config = self._build_config(memory_context)
 
         try:
             async with client.aio.live.connect(model=VOICE_MODEL, config=config) as session:
@@ -151,6 +216,8 @@ class LiveVoiceSession:
                     with contextlib.suppress(asyncio.CancelledError):
                         await pump_task
                     await drain_gen.aclose()
+                    if self._background_tasks:
+                        await asyncio.wait(self._background_tasks, timeout=5.0)
         except Exception as exc:
             logger.exception("Live voice session failed")
             yield VoiceEvent(type="error", detail={"code": "VOICE_SESSION_FAILED", "message": str(exc)})
@@ -272,7 +339,15 @@ class LiveVoiceSession:
                         # Last time Live reported hearing the user - the closest signal we
                         # have to "they stopped talking here".
                         self._last_user_speech_at = time.perf_counter()
+                        self._pending_user_transcript.append(sc.input_transcription.text)
                         self._log_timing("VOICE_USER_SPEECH", f"text={sc.input_transcription.text!r}")
                         yield VoiceEvent(type="transcript_user", text=sc.input_transcription.text)
                     if sc.turn_complete:
+                        if self._pending_user_transcript:
+                            full_text = "".join(self._pending_user_transcript)
+                            self._pending_user_transcript = []
+                            # Storing a new fact only helps future turns/sessions, since
+                            # this session's system_instruction is already fixed - so
+                            # this must never delay delivering turn_complete to the user.
+                            self._run_in_background(self._capture_memory(full_text))
                         yield VoiceEvent(type="turn_complete")
