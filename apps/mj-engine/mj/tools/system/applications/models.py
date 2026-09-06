@@ -51,6 +51,13 @@ class OpenApplicationArgs(BaseModel):
         default=None, description="Exact discovered application identifier (e.g. 'app-notepad')"
     )
     application: str | None = Field(default=None, description="Legacy application name alias parameter")
+    application_name: str | None = Field(
+        default=None,
+        description=(
+            "Alias for 'query' - the natural name an LLM function-call guesses when asked to "
+            "open an application (verified live: Gemini Live sends this exact key)."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -60,13 +67,13 @@ class OpenApplicationArgs(BaseModel):
 
         query = data.get("query")
         app_id = data.get("application_id")
-        app = data.get("application")
+        app = data.get("application") or data.get("application_name")
 
-        # Fallback query if application parameter was provided
+        # Fallback query if application/application_name parameter was provided
         if not query and not app_id and app:
             data["query"] = app
 
-        target = data.get("query") or data.get("application_id") or data.get("application")
+        target = data.get("query") or data.get("application_id") or app
         if not target or not str(target).strip():
             raise ValueError("Application query or application_id must be provided and non-empty.")
 

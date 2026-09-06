@@ -384,6 +384,11 @@ def test_input_schema_accepts_valid_queries_and_aliases():
     v3 = OpenApplicationArgs.model_validate({"application": "Calculator"})
     assert v3.query == "Calculator"
 
+    # Verified live: Gemini Live's function-calling guesses this exact key when asked to
+    # open an application, despite it never being named in the tool's description.
+    v4 = OpenApplicationArgs.model_validate({"application_name": "Notepad"})
+    assert v4.query == "Notepad"
+
 
 # ==========================================
 # 5. OpenApplicationTool Integration Tests
