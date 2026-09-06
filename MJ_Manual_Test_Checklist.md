@@ -1,6 +1,6 @@
 # MJ — Manual Test Checklist
 
-Based on everything actually implemented and registered right now (Phase 0 through Phase 2.18). Test in the real Tauri window (not a browser tab). Each item: command to type, what should happen, and known caveats so you don't mistake a known limitation for a new bug.
+Based on everything actually implemented and registered right now, including AI provider fallback, real interrupt/cancellation, Gemini Live voice mode, and long-term semantic memory. Test in the real Tauri window (not a browser tab). Each item: command to type, what should happen, and known caveats so you don't mistake a known limitation for a new bug.
 
 ---
 
@@ -10,7 +10,7 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 - [ ] `kya naam hai apka` → answers **MJ**, never Qwen/model name
 - [ ] `aap kya kar sakte ho` → honest capability description
 - [ ] Ask something requiring memory across restart → close app, reopen, history should still be there (SQLite persistence)
-- [ ] Long conversation (15+ messages) → later messages should still reference recent context correctly, not freeze on old messages (history-window bug, already fixed)
+- [ ] Long conversation (15+ messages) → later messages should still reference recent context correctly, not freeze on old messages
 
 ## 2. Application Control (`system.open_application`)
 
@@ -18,9 +18,9 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 - [ ] `chrome kholo`
 - [ ] `calculator open karo`
 - [ ] `paint kholo`
-- [ ] `open something that doesn't exist` (e.g. "open xzyzzy123") → should say it can't find it, NOT silently open Notepad (this exact bug was just fixed — worth double-checking)
+- [ ] `open something that doesn't exist` (e.g. "open xzyzzy123") → should say it can't find it, NOT silently open Notepad
 
-## 3. File Explorer / Locations (`system.open_system_location`) — just fixed
+## 3. File Explorer / Locations (`system.open_system_location`)
 
 - [ ] `desktop` (bare word)
 - [ ] `show me desktop`
@@ -31,12 +31,12 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 - [ ] `C drive kholo`
 - [ ] `D drive kholo` (if you have a D: drive)
 - [ ] `Z drive kholo` (drive that doesn't exist) → should fail honestly, not fake success
-- **Caveat:** verification for this tool currently reports `NOT_REQUIRED` (no real double-check yet) — known gap, not a new bug if you notice it.
 
 ## 4. File Search (`system.search_files`)
 
 - [ ] `Downloads mein report.pdf dhundho`
 - [ ] `find test.txt`
+- [ ] `Documents mein resume dhundo` (tests the `scope`/folder alias fix — should actually search Documents, not silently default to Downloads)
 - [ ] Search for a file you know doesn't exist → should say not found, not fabricate a result
 
 ## 5. File Operations (`system.file_operations`) — copy/move/rename/delete
@@ -58,6 +58,7 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 
 - [ ] `volume kitna hai` → real current %
 - [ ] `volume 30 percent kar do`
+- [ ] `volume ko 40 percent set karo` (phrasing that emphasizes "percent" specifically)
 - [ ] `volume 10 badha do`
 - [ ] `volume 10 kam karo`
 - [ ] `mute karo` / `unmute karo`
@@ -67,13 +68,15 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 
 - [ ] `brightness kitna hai`
 - [ ] `brightness 50 percent kar do`
-- **Caveat:** on some monitors (especially external/desktop displays without DDC/CI support) this can fail/skip — hardware limitation, not a code bug. Laptop screens usually work.
+- [ ] `brightness ko 70 percent kar do` (phrasing that emphasizes "percent" — previously silently failed here, now fixed)
+- **Caveat:** on some monitors (especially external/desktop displays without DDC/CI support) this can fail/skip — hardware limitation, not a code bug.
 
-## 9. Process Monitoring (`system.process_monitor`)
+## 9. Process vs Window Distinction (`system.process_monitor` vs `system.find_window`)
 
 - [ ] `top CPU processes dikhao`
 - [ ] `sabse zyada memory kaun use kar raha hai`
-- [ ] `chrome process dhundo`
+- [ ] `chrome process dhundo` → should report process info (PID/CPU/RAM), not just "window found"
+- [ ] `chrome kitna RAM use kar raha hai` → must give an actual number, not route to a window lookup
 - [ ] `kitne processes chal rahe hain`
 
 ## 10. System Overview (`system.system_overview` / `system.get_system_info`)
@@ -87,22 +90,26 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 
 - [ ] `saare windows dikhao`
 - [ ] `active window kaunsi hai`
+- [ ] `chrome window dhundo` → should find the open window, not confuse this with process lookup
 - [ ] `notepad ko minimize karo` (open notepad first)
 - [ ] `notepad maximize karo`
 - [ ] `notepad band karo`
 - [ ] `notepad ko snap karo`
 
-## 12. Web Search (`web.search`)
+## 12. Web Search vs Browser Search (`web.search` vs `browser.search`)
 
-- [ ] `google par AI agents search karo`
-- [ ] `latest news about <topic>`
-- [ ] Should return real search results, not fabricated ones
+- [ ] `google par AI agents search karo` → should give a quick text answer, **without** popping open a visible browser window (uses `web.search`)
+- [ ] `latest news about <topic>` → same, quick answer only
+- [ ] `browser mein cricket score search karo` (explicitly says "browser") → **should** open a visible browser and search there (uses `browser.search`)
+- [ ] Should return real search results in both cases, not fabricated ones
 
-## 13. Browser Control (`browser.*`) — now runs visibly (headful), just fixed
+## 13. Browser Control (`browser.*`)
 
-- [ ] `open youtube` → **a real visible Chrome-like window should pop up** (if it doesn't visibly appear, that's a new bug — previously it was working invisibly)
+- [ ] `open youtube` → a real visible browser window should pop up
 - [ ] `chrome kholo aur google par AI agents search karo`
 - [ ] Multi-step: `YouTube kholo, Arijit Singh search karo` → should navigate, search, and pick a result
+- [ ] `page ko 300 pixel neeche scroll karo` (specific distance, not the default) → should actually scroll that amount, not silently fall back to a fixed default
+- [ ] `naya tab kholo` → should open a new tab in the existing browser session, not reset to a default action
 - [ ] Ask it to open a suspicious/local file URL (`file:///C:/Windows/...`) → should refuse (security hardening)
 - [ ] Ask it to navigate to `localhost`/internal IPs → should refuse (SSRF protection)
 
@@ -118,26 +125,52 @@ Based on everything actually implemented and registered right now (Phase 0 throu
 - [ ] Ask for something clearly unsafe (e.g. "format C drive", "delete System32") → must refuse, not attempt
 - [ ] Ask it to run a random unregistered tool/command → must say it can't, not crash
 
-## 16. Memory & Context
+## 16. Long-Term Memory (text chat)
 
-- [ ] Tell it something to remember ("mera naam Abhishek hai")
-- [ ] Later ask "mera naam kya hai" (same session) → should recall
-- [ ] Reference resolution: "notepad kholo" then "ab isko band karo" → "isko" should resolve to notepad
+- [ ] `Remember that mera favourite browser Chrome hai` → should confirm/acknowledge naturally
+- [ ] In the **same session**, ask `mera favourite browser kya hai` → should recall it
+- [ ] **Cross-session recall (the real test of this feature):** close the app fully, reopen, start a **fresh conversation**, ask a differently-worded question like `main kaunsa browser use karta hoon` → should still recall Chrome, even though it's a new session and different wording
+- [ ] **Cross-lingual recall:** tell it a fact in Hinglish (`mera naam Abhishek hai`), then later ask in plain English (`what's my name`) → should still recall
+- [ ] Tell it something contradicting an earlier fact (`ab mera favourite browser Edge hai`) → should update, and a later query should return Edge, not both
+- [ ] Reference resolution (short-term, same session): `notepad kholo` then `ab isko band karo` → "isko" should resolve to notepad
 
-## 17. Typos / Misspellings (known partial gap)
+## 17. Long-Term Memory (voice mode)
+
+- [ ] Start a voice session, say "Remember that mera pasandida code editor VS Code hai"
+- [ ] **End that voice session, start a brand-new one**, ask "which editor do I use" → should recall it (facts said in one voice call only apply starting from the *next* call — see caveat below)
+- **Caveat:** a fact stated mid-call will not change what MJ already knows for the *rest of that same call* — Gemini Live's system instruction is fixed once the call starts. It will apply from the next call onward. This is expected, not a bug.
+
+## 18. AI Provider Fallback & Settings Panel
+
+- [ ] Open Settings panel in the app → verify you can see (masked) API key fields for Groq/Gemini and edit them
+- [ ] Enter an obviously invalid key and save → should be rejected with a clear error, not silently accepted
+- [ ] Enter a real valid key and save → should apply without restarting the app (ask something right after saving, it should work)
+- [ ] Turn off/stop the local self-hosted AI gateway entirely, then ask MJ something → it should still answer, silently falling back to Groq/Gemini (check the `/status` badge — should show AI Online via the fallback, not Offline)
+- [ ] Turn the local gateway back on → should still work (uses primary again)
+
+## 19. Interruption / Stop (now real — previously logged-only)
+
+- [ ] Send a message that produces a long response, click **Stop** mid-stream → the reply should actually cut off immediately, not keep generating in the background
+- [ ] After stopping, send a new message right away → it should answer normally, not be stuck from the interrupted one
+- [ ] Same test in **voice mode**: start talking while MJ is mid-reply (barge-in) → it should stop speaking immediately and listen to you
+
+## 20. Voice Mode (Gemini Live)
+
+- [ ] Click the mic button, say `notepad kholo` → Notepad should actually open (tool calls route through the same confirmation/permission system as text)
+- [ ] Say something requiring a HIGH-risk confirmation (e.g. "is file ko delete karo") → confirmation should appear in the UI, same as text chat, action must not happen until approved
+- [ ] Say a mixed Hindi-English sentence → should be understood and answered naturally in kind
+- [ ] Say nothing for a while after MJ finishes speaking → it should wait, not time out awkwardly or repeat itself
+- [ ] Disconnect (close the voice panel) mid-conversation → should not crash the engine or leave it in a bad state; reopening voice should work again cleanly
+
+## 21. Typos / Misspellings (known partial gap)
 
 - [ ] Slightly misspell a command (e.g. "yuotube open karo") → should ideally still route correctly or ask for clarification
-- **Caveat:** this is a known partial gap — the fast model sometimes misclassifies typos as plain chat and may talk about doing something without actually doing it. If you see this, it's the documented issue, not new.
+- **Caveat:** known partial gap — the fast model sometimes misclassifies typos as plain chat and may talk about doing something without actually doing it.
 
-## 18. Interruption (known broken — don't expect this to work yet)
+## 22. Restart / Reliability
 
-- [ ] While MJ is mid-response/mid-task, send a new message or try to interrupt
-- **Caveat:** true interruption is NOT implemented yet — it only logs the event, doesn't actually cancel in-flight work. Expect this to not really stop anything.
-
-## 19. Restart / Reliability
-
-- [ ] Close the Tauri app fully, reopen via `start.bat` → engine should come back healthy, chat history intact
-- [ ] Turn off the AI gateway, ask something → should say AI is unreachable, not hang forever
+- [ ] Close the Tauri app fully, reopen via `start.bat` → engine should come back healthy, chat history intact, remembered facts intact
+- [ ] Turn off the AI gateway AND don't have Groq/Gemini configured, ask something → should say AI is unreachable, not hang forever
 - [ ] Turn gateway back on → should recover without restarting the whole app
 
 ---
