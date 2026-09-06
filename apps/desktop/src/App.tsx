@@ -9,6 +9,7 @@ import { InputBar } from "./components/chat/InputBar";
 import { ConfirmationModal } from "./components/confirmation/ConfirmationModal";
 import { SettingsPanel } from "./components/settings/SettingsPanel";
 import { VoicePanel } from "./components/voice/VoicePanel";
+import { LogsPanel } from "./components/logviewer/LogsPanel";
 import "./App.css";
 
 export function App() {
@@ -16,6 +17,7 @@ export function App() {
   const { sendStreamingMessage, interrupt, isStreaming, isLoading } = useWebSocket();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
 
   const messages = useChatStore((s) => s.messages);
   const loadMessages = useChatStore((s) => s.loadMessages);
@@ -71,6 +73,7 @@ export function App() {
         onDismissError={handleDismissError}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenVoice={() => setVoiceOpen(true)}
+        onOpenLogs={() => setLogsOpen(true)}
         footer={
           <InputBar
             onSendMessage={handleSendMessage}
@@ -92,6 +95,7 @@ export function App() {
       <ConfirmationModal confirmations={pendingConfirmations} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+      <LogsPanel open={logsOpen} onClose={() => setLogsOpen(false)} />
     </>
   );
 }

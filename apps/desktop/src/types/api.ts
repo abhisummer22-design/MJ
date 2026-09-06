@@ -77,6 +77,14 @@ export interface UpdateAIKeysPayload {
   gemini_api_key?: string;
 }
 
+export interface SessionLogResponse {
+  path: string;
+  exists: boolean;
+  lines: string[];
+  returned: number;
+  filtered: boolean;
+}
+
 export interface ApiErrorDetail {
   code: string;
   message: string;

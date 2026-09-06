@@ -11,6 +11,7 @@ interface AppShellProps {
   onDismissError: () => void;
   onOpenSettings: () => void;
   onOpenVoice: () => void;
+  onOpenLogs: () => void;
   children: React.ReactNode;
   footer: React.ReactNode;
 }
@@ -23,6 +24,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onDismissError,
   onOpenSettings,
   onOpenVoice,
+  onOpenLogs,
   children,
   footer,
 }) => {
@@ -47,6 +49,15 @@ export const AppShell: React.FC<AppShellProps> = ({
             aria-label="Start voice conversation"
           >
             🎙
+          </button>
+          <button
+            type="button"
+            className="logs-open-btn"
+            onClick={onOpenLogs}
+            title="Engine logs"
+            aria-label="Open engine logs"
+          >
+            ▤
           </button>
           <button
             type="button"

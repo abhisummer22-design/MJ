@@ -1120,3 +1120,236 @@ body, html, #root {
   background: #dc2626;
 }
 
+
+/* Engine Logs */
+.logs-open-btn {
+  background: transparent;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.95rem;
+  transition: all 0.15s;
+}
+
+.logs-open-btn:hover {
+  background: #1e293b;
+  color: #f1f5f9;
+}
+
+.logs-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 1.5rem;
+}
+
+.logs-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  max-width: 1000px;
+  width: 100%;
+  height: 85vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  animation: modal-slide 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.logs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.25rem;
+  background: #0f172a;
+  border-bottom: 1px solid #334155;
+}
+
+.logs-title {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: #f8fafc;
+  margin: 0;
+}
+
+.logs-close-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0.15rem 0.4rem;
+  border-radius: 6px;
+}
+
+.logs-close-btn:hover {
+  background: #334155;
+  color: #f1f5f9;
+}
+
+.logs-toolbar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.75rem 1.25rem 0.5rem;
+  flex-wrap: wrap;
+}
+
+.logs-filter-input {
+  flex: 1;
+  min-width: 220px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #e2e8f0;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.8rem;
+  font-family: inherit;
+}
+
+.logs-filter-input:focus {
+  outline: none;
+  border-color: #3b82f6;
+}
+
+.logs-count-select {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #e2e8f0;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.logs-auto-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #94a3b8;
+  font-size: 0.8rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.logs-refresh-btn {
+  background: #334155;
+  border: none;
+  border-radius: 6px;
+  color: #e2e8f0;
+  padding: 0.45rem 0.8rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.logs-refresh-btn:hover {
+  background: #475569;
+}
+
+.logs-chips {
+  display: flex;
+  gap: 0.4rem;
+  padding: 0 1.25rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.logs-chip {
+  background: transparent;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  color: #94a3b8;
+  padding: 0.2rem 0.7rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.logs-chip:hover {
+  border-color: #475569;
+  color: #e2e8f0;
+}
+
+.logs-chip-active {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #f8fafc;
+}
+
+.logs-error {
+  margin: 0 1.25rem 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.4);
+  border-radius: 6px;
+  color: #fca5a5;
+  font-size: 0.8rem;
+}
+
+.logs-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  background: #0b1120;
+  border-top: 1px solid #334155;
+  border-bottom: 1px solid #334155;
+  padding: 0.6rem 0.9rem;
+  font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+  font-size: 0.72rem;
+  line-height: 1.55;
+}
+
+.logs-line {
+  white-space: pre;
+  color: #94a3b8;
+}
+
+.logs-line-voice {
+  color: #7dd3fc;
+}
+
+.logs-line-tool {
+  color: #fcd34d;
+}
+
+.logs-line-error {
+  color: #fca5a5;
+}
+
+.logs-empty {
+  color: #64748b;
+  font-size: 0.8rem;
+  padding: 1rem 0;
+  text-align: center;
+}
+
+.logs-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 1.25rem;
+  background: #0f172a;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.logs-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

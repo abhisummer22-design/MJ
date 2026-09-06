@@ -14,6 +14,7 @@ import type {
   ConfirmationItem,
   AIKeysStatusResponse,
   UpdateAIKeysPayload,
+  SessionLogResponse,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -191,6 +192,17 @@ export class ApiClient {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+  }
+
+  /**
+   * Fetch the tail of the engine session log, optionally filtered by substring.
+   */
+  public async getSessionLogs(lines: number = 300, contains?: string): Promise<SessionLogResponse> {
+    const params = new URLSearchParams({ lines: String(lines) });
+    if (contains && contains.trim()) {
+      params.set("contains", contains.trim());
+    }
+    return this.request<SessionLogResponse>(`/logs/session?${params.toString()}`);
   }
 }
 
