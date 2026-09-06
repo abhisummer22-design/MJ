@@ -30,6 +30,7 @@ class MemoryRepository:
         subject_key: str | None = None,
         expires_at: datetime | None = None,
         metadata_json: dict[str, Any] | None = None,
+        embedding: list[float] | None = None,
         id: str | None = None,
     ) -> MemoryRecord:
         """Create and persist a new MemoryRecord."""
@@ -44,6 +45,7 @@ class MemoryRepository:
             subject_key=subject_key.strip() if subject_key else None,
             expires_at=expires_at,
             metadata_json=metadata_json or {},
+            embedding=embedding,
         )
         if id:
             record.id = id
@@ -144,6 +146,7 @@ class MemoryRepository:
         subject_key: str | None = None,
         metadata_json: dict[str, Any] | None = None,
         expires_at: datetime | None = None,
+        embedding: list[float] | None = None,
     ) -> MemoryRecord | None:
         """Update existing MemoryRecord fields."""
         record = await self.get(id)
@@ -152,6 +155,7 @@ class MemoryRepository:
 
         if content is not None:
             record.content = content.strip()
+            record.embedding = embedding
         if normalized_content is not None:
             record.normalized_content = normalized_content.strip()
         if importance is not None:

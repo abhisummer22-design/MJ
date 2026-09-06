@@ -100,9 +100,11 @@ async def post_chat(
     db_manager = get_db_manager(settings)
 
     # ==========================================
-    # Transaction 1: Persist User Message & Fetch History
+    # Transaction 1: Persist User Message, Fetch History & Long-Term Memory
     # ==========================================
+    memory_context: list[dict] = []
     async with db_manager.session() as db:
+        from mj.memory.manager import get_memory_manager
         from mj.persistence.service import PersistenceService
 
         service = PersistenceService(db)
@@ -127,6 +129,12 @@ async def post_chat(
             conversation_id=conv_id,
             limit=settings.AI_HISTORY_LIMIT,
         )
+
+        # Long-term memory: capture an explicit "remember that..." statement if this
+        # message is one, and retrieve facts relevant to this message for the prompt.
+        memory_manager = get_memory_manager()
+        await memory_manager.process_explicit_memory(text=user_text, db=db)
+        memory_context = await memory_manager.get_memory_context(query=user_text, db=db)
 
     # Transaction 1 is fully committed & closed before AI network call
 
@@ -154,7 +162,9 @@ async def post_chat(
     if agent_result.status == AgentStatus.COMPLETED and not agent_result.task_id:
         # Conversational / informational request: generate through LLM provider
         history_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
-        messages_payload = build_chat_messages(history_payload, fallback_user_text=user_text)
+        messages_payload = build_chat_messages(
+            history_payload, fallback_user_text=user_text, memory_context=memory_context
+        )
 
         provider: AIProvider = get_ai_provider(settings)
         ai_req = AIRequest(

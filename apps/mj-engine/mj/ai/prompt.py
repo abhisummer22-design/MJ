@@ -7,6 +7,8 @@ MJ's product identity and current capability state are declared, so both the
 request/response route and the streaming route send an identical instruction.
 """
 
+from typing import Any
+
 from mj.ai.base import ChatMessagePayload
 from mj.tools.system.capabilities import CapabilityRegistry, get_default_capability_registry
 
@@ -108,7 +110,27 @@ def _format_capability_section(capability_registry: CapabilityRegistry | None = 
     )
 
 
-def build_system_prompt(capability_registry: CapabilityRegistry | None = None) -> str:
+def _format_memory_section(memory_context: list[dict[str, Any]] | None) -> str:
+    """Render remembered facts/preferences about the user as a system-prompt block.
+
+    Returns an empty string when there is nothing relevant to inject, so callers can
+    always append this without conditionally checking for emptiness themselves.
+    """
+    if not memory_context:
+        return ""
+    lines = "\n".join(f"- {item['content']}" for item in memory_context)
+    return (
+        "\n\nWHAT YOU REMEMBER ABOUT THE USER\n"
+        "These are facts and preferences the user previously told you, relevant to this "
+        "message. Use them naturally if relevant; do not recite them if they are not:\n"
+        f"{lines}"
+    )
+
+
+def build_system_prompt(
+    capability_registry: CapabilityRegistry | None = None,
+    memory_context: list[dict[str, Any]] | None = None,
+) -> str:
     """Return the full MJ system instruction reflecting current dynamic capability state."""
     return f"""You are {MJ_IDENTITY_NAME}, the user's personal AI operating assistant on their \
 Windows PC.
@@ -152,7 +174,7 @@ sentences. No headings, no numbered lists, and no emoji for those.
 - Expand into structure only when the user asks something that genuinely needs \
 explanation or detail.
 - Never output partial or placeholder text. If you have nothing useful to say, say that \
-plainly in one sentence."""
+plainly in one sentence.{_format_memory_section(memory_context)}"""
 
 
 MJ_SYSTEM_PROMPT = build_system_prompt()
@@ -164,6 +186,7 @@ def build_chat_messages(
     *,
     fallback_user_text: str | None = None,
     capability_registry: CapabilityRegistry | None = None,
+    memory_context: list[dict[str, Any]] | None = None,
 ) -> list[ChatMessagePayload]:
     """Prepend the dynamic MJ system instruction to conversation history for an AI request.
 
@@ -171,6 +194,9 @@ def build_chat_messages(
         history: Conversation turns already normalized into provider payloads.
         fallback_user_text: Used as the single user turn when history is empty.
         capability_registry: Optional specific CapabilityRegistry instance.
+        memory_context: Remembered facts/preferences relevant to this turn, from
+            MemoryManager.get_memory_context(). Rendered as an extra system-prompt
+            block when non-empty; omitted entirely otherwise.
 
     Returns:
         Message list beginning with exactly one MJ system message.
@@ -179,9 +205,8 @@ def build_chat_messages(
     if not turns and fallback_user_text:
         turns = [ChatMessagePayload(role="user", content=fallback_user_text)]
 
-    system_prompt = (
-        build_system_prompt(capability_registry)
-        if capability_registry is not None
-        else MJ_SYSTEM_PROMPT
-    )
+    if capability_registry is not None or memory_context:
+        system_prompt = build_system_prompt(capability_registry, memory_context=memory_context)
+    else:
+        system_prompt = MJ_SYSTEM_PROMPT
     return [ChatMessagePayload(role="system", content=system_prompt), *turns]

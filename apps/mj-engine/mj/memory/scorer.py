@@ -3,6 +3,7 @@
 import re
 from datetime import UTC, datetime
 
+from mj.memory.embeddings import cosine_similarity
 from mj.memory.models import MemorySource
 from mj.memory.policy import SOURCE_TRUST_MAP
 from mj.persistence.models.memory import MemoryRecord
@@ -26,10 +27,22 @@ def score_memory_relevance(
     memory: MemoryRecord,
     query: str,
     now: datetime | None = None,
+    query_embedding: list[float] | None = None,
 ) -> float:
     """Calculate combined relevance score [0.0 - 1.0] for ranking.
 
-    Score Components:
+    Score Components when a query embedding and this memory's own embedding are both
+    available:
+    - Semantic Similarity (35%)
+    - Lexical Token Overlap (20%)
+    - Memory Importance (25%)
+    - Source Trust Weight (10%)
+    - Recency Factor (10%)
+
+    Falls back to the original lexical-only weighting below when either embedding is
+    missing (embedding generation failed, or the memory predates this field), so
+    ranking degrades gracefully instead of unfairly penalizing a memory that simply
+    has no vector yet:
     - Lexical Token Overlap (40%)
     - Memory Importance (30%)
     - Source Trust Weight (15%)
@@ -62,7 +75,16 @@ def score_memory_relevance(
     age_days = age_seconds / 86400.0
     recency = max(0.10, 1.0 - (age_days / 30.0))
 
-    final_score = (overlap * 0.40) + (importance * 0.30) + (trust * 0.15) + (recency * 0.15)
+    # 5. Semantic Similarity (only meaningful with both vectors present)
+    memory_embedding = getattr(memory, "embedding", None)
+    has_semantic = bool(query_embedding) and bool(memory_embedding)
+
+    if has_semantic:
+        semantic = cosine_similarity(query_embedding, memory_embedding)
+        final_score = (semantic * 0.35) + (overlap * 0.20) + (importance * 0.25) + (trust * 0.10) + (recency * 0.10)
+    else:
+        final_score = (overlap * 0.40) + (importance * 0.30) + (trust * 0.15) + (recency * 0.15)
+
     return round(min(1.0, max(0.0, final_score)), 4)
 
 
@@ -71,12 +93,13 @@ def rank_memories(
     query: str,
     limit: int = 10,
     now: datetime | None = None,
+    query_embedding: list[float] | None = None,
 ) -> list[MemoryRecord]:
     """Score, sort, and return top-N most relevant memories."""
     if not memories:
         return []
 
-    scored = [(score_memory_relevance(m, query, now=now), m) for m in memories]
+    scored = [(score_memory_relevance(m, query, now=now, query_embedding=query_embedding), m) for m in memories]
 
     # Sort descending by score, tie-break by updated_at
     scored.sort(key=lambda item: (item[0], item[1].updated_at), reverse=True)

@@ -264,12 +264,14 @@ async def websocket_chat_endpoint(
 
                 conv_id: str | None = None
                 raw_history = []
+                memory_context: list[dict] = []
 
                 # ==========================================
-                # Transaction 1: Persist User Message & Fetch History
+                # Transaction 1: Persist User Message, Fetch History & Long-Term Memory
                 # ==========================================
                 try:
                     async with db_manager.session() as db:
+                        from mj.memory.manager import get_memory_manager
                         from mj.persistence.service import PersistenceService
 
                         service = PersistenceService(db)
@@ -292,6 +294,10 @@ async def websocket_chat_endpoint(
                             conversation_id=conv_id,
                             limit=settings.AI_HISTORY_LIMIT,
                         )
+
+                        memory_manager = get_memory_manager()
+                        await memory_manager.process_explicit_memory(text=user_text, db=db)
+                        memory_context = await memory_manager.get_memory_context(query=user_text, db=db)
                 except Exception:
                     logger.exception("Failed to persist user message in Transaction 1")
 
@@ -331,7 +337,9 @@ async def websocket_chat_endpoint(
                     if agent_result.status == AgentStatus.COMPLETED and not agent_result.task_id:
                         # Direct conversational/greeting question: stream LLM response
                         history_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
-                        messages_payload = build_chat_messages(history_payload, fallback_user_text=user_text)
+                        messages_payload = build_chat_messages(
+                            history_payload, fallback_user_text=user_text, memory_context=memory_context
+                        )
 
                         ai_req = AIRequest(
                             model=settings.AI_MODEL or "qwen3:14b",

@@ -56,7 +56,28 @@ class DatabaseManager:
         logger.info("Initializing persistence database schema...")
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            if "sqlite" in self.database_url:
+                await conn.run_sync(self._add_missing_sqlite_columns)
         logger.info("Database schema initialization completed.")
+
+    @staticmethod
+    def _add_missing_sqlite_columns(sync_conn: object) -> None:
+        """Additive-only safety net for schema changes on an existing database file.
+
+        create_all() only creates missing TABLES; it never alters a table that already
+        exists from an older version of a model. This project has no formal migration
+        system, so new nullable columns are added here individually. Skipped entirely
+        for a table that doesn't exist yet - create_all() above already created it with
+        every current column.
+        """
+        from sqlalchemy import text
+
+        existing_columns = {
+            row[1]
+            for row in sync_conn.execute(text("PRAGMA table_info(memories)")).fetchall()  # type: ignore[attr-defined]
+        }
+        if existing_columns and "embedding" not in existing_columns:
+            sync_conn.execute(text("ALTER TABLE memories ADD COLUMN embedding JSON"))  # type: ignore[attr-defined]
 
     async def close(self) -> None:
         """Dispose of database engine connections cleanly."""

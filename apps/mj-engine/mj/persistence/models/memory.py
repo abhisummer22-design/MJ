@@ -51,6 +51,14 @@ class MemoryRecord(Base):
         nullable=True,
         default=None,
     )
+    embedding: Mapped[list[float] | None] = mapped_column(
+        JSON,
+        nullable=True,
+        default=None,
+    )
+    """Local sentence-embedding vector for semantic similarity ranking. None for records
+    stored before this field existed, or if embedding generation failed - scoring falls
+    back to lexical-only ranking for those records."""
 
     __table_args__ = (
         Index("ix_memories_category_status", "category", "status"),

@@ -1,16 +1,34 @@
 """Service layer coordinating long-term memory operations, deduplication, and search."""
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mj.domain.enums import MemoryCategory
+from mj.memory.embeddings import get_embedding_service
 from mj.memory.models import MemoryCandidate
 from mj.memory.policy import evaluate_memory_policy
 from mj.memory.scorer import rank_memories
 from mj.persistence.models.memory import MemoryRecord
 from mj.persistence.repositories.memory_repository import MemoryRepository
+
+# Candidate pool size for ranking. Personal long-term memory is expected to stay in the
+# hundreds, not millions, so brute-force scoring the full active set on every query is
+# simpler and more correct than a lexical pre-filter that would hide paraphrased matches
+# with no shared words from the semantic ranking step entirely.
+_CANDIDATE_POOL_LIMIT = 300
+
+
+async def _embed(text: str) -> list[float] | None:
+    """Run the (blocking, synchronous) local embedding model off the event loop.
+
+    MemoryService methods are called from live /chat and /ws request handlers - running
+    ONNX inference directly on the event loop would stall every other concurrent
+    request and WebSocket connection for the duration of each embed call.
+    """
+    return await asyncio.to_thread(get_embedding_service().embed, text)
 
 
 class MemoryService:
@@ -60,6 +78,7 @@ class MemoryService:
                 await self.repository.supersede(conflict.id)
 
         # 4. Persistence
+        embedding = await _embed(candidate.content)
         record = await self.repository.create(
             category=category_str,
             content=candidate.content,
@@ -71,6 +90,7 @@ class MemoryService:
             subject_key=candidate.subject_key,
             expires_at=candidate.expires_at,
             metadata_json=candidate.metadata,
+            embedding=embedding,
         )
         return record, "STORED"
 
@@ -95,10 +115,17 @@ class MemoryService:
         category: MemoryCategory | None = None,
         limit: int = 10,
     ) -> list[MemoryRecord]:
-        """Search active memories by query and return ranked results."""
+        """Search active memories by query and return ranked results.
+
+        Ranks the full active candidate pool (not just lexical substring matches) so a
+        semantically related memory with no shared words - e.g. querying "what browser
+        do I use" against a stored "Primary browser is Chrome" - can still surface via
+        embedding similarity, not just exact token overlap.
+        """
         cat_str = category.value if category else None
-        raw_results = await self.repository.search(query=query, category=cat_str, status="ACTIVE", limit=50)
-        return rank_memories(memories=raw_results, query=query, limit=limit)
+        candidates = await self.repository.list(category=cat_str, status="ACTIVE", limit=_CANDIDATE_POOL_LIMIT)
+        query_embedding = await _embed(query)
+        return rank_memories(memories=candidates, query=query, limit=limit, query_embedding=query_embedding)
 
     async def retrieve_relevant(
         self,
@@ -107,19 +134,7 @@ class MemoryService:
         limit: int = 5,
     ) -> list[MemoryRecord]:
         """Retrieve most relevant memories for AI context injection."""
-        cat_str = category.value if category else None
-        raw_results = await self.repository.search(query=query, category=cat_str, status="ACTIVE", limit=30)
-        # If search matches are fewer than limit, supplement with highest-importance active memories
-        if len(raw_results) < limit:
-            active_top = await self.repository.list(category=cat_str, status="ACTIVE", limit=limit * 2)
-            # Combine unique items
-            seen_ids = {r.id for r in raw_results}
-            for item in active_top:
-                if item.id not in seen_ids:
-                    raw_results.append(item)
-                    seen_ids.add(item.id)
-
-        return rank_memories(memories=raw_results, query=query, limit=limit)
+        return await self.search(query=query, category=category, limit=limit)
 
     async def update(
         self,
@@ -129,13 +144,15 @@ class MemoryService:
         confidence: float | None = None,
         metadata_json: dict[str, Any] | None = None,
     ) -> MemoryRecord | None:
-        """Update an existing memory record."""
+        """Update an existing memory record, recomputing its embedding if content changes."""
+        embedding = await _embed(content) if content is not None else None
         return await self.repository.update(
             id=memory_id,
             content=content,
             importance=importance,
             confidence=confidence,
             metadata_json=metadata_json,
+            embedding=embedding,
         )
 
     async def forget(self, memory_id: str) -> bool:

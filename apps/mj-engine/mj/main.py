@@ -1,5 +1,6 @@
 """MJ Engine entry point and FastAPI application setup."""
 
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -71,6 +72,22 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
         return response
 
 
+async def _warmup_embedding_model() -> None:
+    """Load the local semantic-memory embedding model in a background thread.
+
+    Runs off the event loop since fastembed's model load (and first-run download) is
+    blocking, synchronous work - awaiting it directly would stall every other request
+    the engine could otherwise be serving during startup.
+    """
+    from mj.memory.embeddings import get_embedding_service
+
+    try:
+        await asyncio.to_thread(get_embedding_service().embed, "warmup")
+        logger.info("Semantic memory embedding model loaded and ready.")
+    except Exception:
+        logger.warning("Semantic memory embedding model failed to warm up.", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycles."""
@@ -94,6 +111,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 1. Initialize SQLite Database Schema
     await init_database(settings)
+
+    # 2. Pre-warm the local semantic-memory embedding model in the background so the
+    # first real chat message isn't the one paying the one-time model load cost.
+    # Skipped in tests: it downloads/loads an ONNX model, which pytest runs don't need.
+    if settings.APP_ENV != "test":
+        asyncio.create_task(_warmup_embedding_model())
 
     # Yield control to running application
     yield

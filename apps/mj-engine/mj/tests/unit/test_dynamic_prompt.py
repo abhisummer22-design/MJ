@@ -94,3 +94,26 @@ def test_build_chat_messages_includes_dynamic_prompt():
     assert "These capabilities are connected" in messages[0].content
     assert messages[1].role == "user"
     assert messages[1].content == "Hello"
+
+
+def test_build_system_prompt_with_memory_context():
+    """Relevant remembered facts are rendered as an extra system-prompt block."""
+    prompt = build_system_prompt(memory_context=[{"content": "Primary browser is Chrome."}])
+    assert "WHAT YOU REMEMBER ABOUT THE USER" in prompt
+    assert "Primary browser is Chrome." in prompt
+
+
+def test_build_system_prompt_without_memory_context_unchanged():
+    """No memory_context means no memory block - default prompt output is untouched."""
+    assert "WHAT YOU REMEMBER ABOUT THE USER" not in build_system_prompt()
+    assert "WHAT YOU REMEMBER ABOUT THE USER" not in build_system_prompt(memory_context=[])
+
+
+def test_build_chat_messages_includes_memory_context():
+    """build_chat_messages threads memory_context into the system prompt."""
+    messages = build_chat_messages(
+        fallback_user_text="What browser do I use?",
+        memory_context=[{"content": "Primary browser is Chrome."}],
+    )
+    assert messages[0].role == "system"
+    assert "Primary browser is Chrome." in messages[0].content
