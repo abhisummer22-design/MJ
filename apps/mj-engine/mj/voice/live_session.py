@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy as np
 from google import genai
 from google.genai import types
 
@@ -40,6 +41,11 @@ VOICE_MODEL = "gemini-2.5-flash-native-audio-latest"
 VOICE_NAME = "Kore"
 OUTPUT_SAMPLE_RATE_HZ = 24000
 INPUT_SAMPLE_RATE_HZ = 16000
+
+# 16-bit PCM peak above which a chunk is counted as carrying real sound rather than
+# room noise. Ambient silence from a live mic typically peaks in the low hundreds;
+# speech peaks in the thousands. Used only for diagnostic logging, never for gating.
+SPEECH_PEAK_THRESHOLD = 500
 
 # Kept short deliberately: a long system_instruction is paid as prefill cost on every
 # turn (measured live, ~600ms difference vs a two-line instruction). Tool descriptions
@@ -136,7 +142,11 @@ class LiveVoiceSession:
 
             async with self._get_db_manager().session() as db:
                 return await get_memory_manager().get_memory_context(query="", db=db, limit=_MEMORY_CONTEXT_LIMIT)
-        except Exception:
+        except Exception as exc:
+            # Also to the session log: logger output goes to stdout, which the desktop
+            # app discards, so a stdout-only warning is invisible in the only place a
+            # real microphone exists.
+            self._log_timing("VOICE_MEMORY_ERROR", f"phase=fetch error={exc!r}")
             logger.warning("Failed to fetch memory context for voice session", exc_info=True)
             return []
 
@@ -151,7 +161,8 @@ class LiveVoiceSession:
 
             async with self._get_db_manager().session() as db:
                 await get_memory_manager().process_explicit_memory(text=text, db=db)
-        except Exception:
+        except Exception as exc:
+            self._log_timing("VOICE_MEMORY_ERROR", f"phase=capture error={exc!r}")
             logger.warning("Failed to process voice memory candidate", exc_info=True)
 
     def _log_timing(self, event: str, details: str) -> None:
@@ -263,12 +274,30 @@ class LiveVoiceSession:
         # Audio-rate accounting: if the client ever streams slower than real time, Live's
         # VAD needs proportionally longer wall-clock to hear its silence window, which
         # looks to the user like the assistant simply taking forever to answer.
+        #
+        # Peak level is logged alongside it because byte rate alone cannot tell a live
+        # mic apart from a muted one - digital silence streams at exactly the same rate.
+        # A real report of "I spoke and nothing happened" is only diagnosable with this:
+        # a silent window means the audio never carried speech, a loud one means it did
+        # and Live's VAD missed it.
         started_at = time.perf_counter()
         total_bytes = 0
         last_report_at = started_at
+        window_peak = 0
+        window_chunks = 0
+        loud_chunks = 0
 
         async for chunk in incoming_audio:
             total_bytes += len(chunk)
+
+            samples = np.frombuffer(chunk, dtype=np.int16)
+            if samples.size:
+                peak = int(np.abs(samples).max())
+                window_peak = max(window_peak, peak)
+                window_chunks += 1
+                if peak >= SPEECH_PEAK_THRESHOLD:
+                    loud_chunks += 1
+
             await session.send_realtime_input(
                 audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={INPUT_SAMPLE_RATE_HZ}")
             )
@@ -279,9 +308,13 @@ class LiveVoiceSession:
                 expected = INPUT_SAMPLE_RATE_HZ * 2  # 16-bit mono
                 self._log_timing(
                     "VOICE_AUDIO_RATE",
-                    f"bytes_per_sec={int(total_bytes / elapsed)} expected={expected} elapsed_s={elapsed:.1f}",
+                    f"bytes_per_sec={int(total_bytes / elapsed)} expected={expected} "
+                    f"elapsed_s={elapsed:.1f} peak={window_peak} loud_chunks={loud_chunks}/{window_chunks}",
                 )
                 last_report_at = now
+                window_peak = 0
+                window_chunks = 0
+                loud_chunks = 0
 
     async def _drain(self, session: Any) -> AsyncIterator[VoiceEvent]:
         while True:

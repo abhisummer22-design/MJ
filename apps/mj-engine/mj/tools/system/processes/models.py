@@ -90,6 +90,22 @@ class ProcessMonitorArgs(BaseModel):
         if not isinstance(data, dict):
             return data
 
+        # Observed in a real production voice session: Live called this tool with
+        # {'executable_name': 'chrome'} for "chrome process dhundo". Without these
+        # aliases the name was silently dropped and 'action' fell back to its 'list'
+        # default, so the tool listed the top 20 processes by CPU and still reported
+        # COMPLETED/verified - a wrong answer presented as a successful one.
+        if not data.get("query"):
+            for alias in ("executable_name", "process_name", "app_name", "name"):
+                if data.get(alias):
+                    data["query"] = data[alias]
+                    break
+
+        # A named process with no explicit action means "find this one", not "list
+        # everything" - the default only makes sense when no name was given at all.
+        if not data.get("action") and data.get("query"):
+            data["action"] = ProcessAction.FIND.value
+
         raw_action = data.get("action", "list")
         if hasattr(raw_action, "value"):
             raw_action = raw_action.value
