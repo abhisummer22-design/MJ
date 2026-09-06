@@ -116,4 +116,8 @@ class SetBrightnessTool(BrightnessControlTool):
             args["value"] = args["brightness"]
         elif "level" in args and "value" not in args:
             args["value"] = args["level"]
+        # Verified live: Gemini Live sends this exact key when asked for a brightness
+        # percentage, despite it never being named in the tool's description.
+        elif "percentage" in args and "value" not in args:
+            args["value"] = args["percentage"]
         return await super().execute(context, args, dry_run=dry_run)

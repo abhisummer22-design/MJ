@@ -71,6 +71,13 @@ class SearchFilesArgs(BaseModel):
         default="Downloads",
         description="Search scope root (e.g. 'Downloads', 'Desktop', 'Documents', 'C:', 'D:', or custom directory)",
     )
+    path: str | None = Field(
+        default=None,
+        description=(
+            "Alias for 'scope' - the natural name an LLM function-call guesses for a search "
+            "directory (verified live: Gemini Live sends this exact key)."
+        ),
+    )
     file_type: str = Field(
         default="both",
         description="Filter by object type: 'file', 'folder', or 'both' (default)",
@@ -106,8 +113,8 @@ class SearchFilesArgs(BaseModel):
 
         data["query"] = q_str
 
-        # Validate scope string if present
-        scope = data.get("scope")
+        # Validate scope string if present ('path' is an accepted alias for 'scope')
+        scope = data.get("scope") or data.get("path")
         if scope is not None:
             scope_str = str(scope).strip()
             if any(c in scope_str for c in cls.FORBIDDEN_CHARS):

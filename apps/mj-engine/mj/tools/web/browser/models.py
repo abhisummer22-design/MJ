@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from mj.domain.common import utc_now
 
@@ -82,6 +82,19 @@ class BrowserSessionArgs(BaseModel):
     headless: bool | None = Field(default=None, description="Override headless execution mode")
     tab_id: str | None = Field(default=None, description="Target tab ID for tab operations")
     url: str | None = Field(default=None, description="Optional initial URL for new tab creation")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_action_alias(cls, data: Any) -> Any:
+        # Verified live: Gemini Live sends 'command' for this exact key, silently dropped by
+        # Pydantic's default extra="ignore" - the session then ran with the "action" field's
+        # default (get_or_start) instead of what was actually asked for, with no error at all.
+        if isinstance(data, dict) and not data.get("action"):
+            for alias in ("command", "operation"):
+                if data.get(alias):
+                    data["action"] = data[alias]
+                    break
+        return data
 
 
 # ==========================================

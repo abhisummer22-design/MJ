@@ -269,6 +269,26 @@ async def test_set_brightness_tool_alias():
     assert res["brightness"] == 90
 
 
+@pytest.mark.asyncio
+async def test_set_brightness_tool_percentage_alias():
+    """Verified live: Gemini Live's function-calling sends 'percentage' for this tool."""
+    fake = FakeDisplayBrightnessProvider(initial_brightness=10, is_supported=True)
+    service = DisplayBrightnessService(provider=fake)
+    tool = SetBrightnessTool(service=service)
+
+    ctx = ExecutionContext(request_id="req_1", session_id="s_1")
+    res = await tool.execute(ctx, {"percentage": 55})
+    assert res["brightness"] == 55
+
+
+def test_default_brightness_step_not_exposed_in_schema():
+    """DEFAULT_BRIGHTNESS_STEP was a plain field, not a ClassVar - it leaked into the JSON
+    schema every LLM function-calling declaration is built from (mj/voice/tool_bridge.py),
+    exposed as if it were a real, settable argument."""
+    schema = BrightnessControlArgs.model_json_schema()
+    assert "DEFAULT_BRIGHTNESS_STEP" not in schema.get("properties", {})
+
+
 # =========================================================================
 # 7. Concurrency Serialization Tests (34)
 # =========================================================================

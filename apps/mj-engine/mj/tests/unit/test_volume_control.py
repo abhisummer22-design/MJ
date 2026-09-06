@@ -246,6 +246,26 @@ async def test_set_volume_tool_alias():
     assert res["volume"] == 90
 
 
+@pytest.mark.asyncio
+async def test_set_volume_tool_percentage_alias():
+    """Verified live: Gemini Live's function-calling sends 'percentage' for some phrasings."""
+    fake = FakeAudioProvider(initial_volume=10, initial_muted=False)
+    service = AudioVolumeService(provider=fake)
+    tool = SetVolumeTool(service=service)
+
+    ctx = ExecutionContext(request_id="req_1", session_id="s_1")
+    res = await tool.execute(ctx, {"percentage": 55})
+    assert res["volume"] == 55
+
+
+def test_default_volume_step_not_exposed_in_schema():
+    """DEFAULT_VOLUME_STEP was a plain field, not a ClassVar - it leaked into the JSON schema
+    every LLM function-calling declaration is built from (mj/voice/tool_bridge.py), exposed
+    as if it were a real, settable argument."""
+    schema = VolumeControlArgs.model_json_schema()
+    assert "DEFAULT_VOLUME_STEP" not in schema.get("properties", {})
+
+
 # =========================================================================
 # 7. Concurrency Serialization Tests (34)
 # =========================================================================

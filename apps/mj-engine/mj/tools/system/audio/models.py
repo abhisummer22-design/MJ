@@ -2,7 +2,7 @@
 
 import math
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -41,7 +41,10 @@ class VolumeControlResultData(BaseModel):
 class VolumeControlArgs(BaseModel):
     """Schema for system.volume_control tool arguments."""
 
-    DEFAULT_VOLUME_STEP: float = 10.0
+    # Was a plain annotated field before - Pydantic treated it as a real, LLM-visible
+    # argument and it leaked into every function-calling schema built from this model
+    # (mj/voice/tool_bridge.py). ClassVar keeps it a constant without exposing it.
+    DEFAULT_VOLUME_STEP: ClassVar[float] = 10.0
 
     action: VolumeAction = Field(
         default=VolumeAction.GET,

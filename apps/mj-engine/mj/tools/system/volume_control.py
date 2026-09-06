@@ -99,4 +99,6 @@ class SetVolumeTool(VolumeControlTool):
             args["value"] = args["volume"]
         elif "level" in args and "value" not in args:
             args["value"] = args["level"]
+        elif "percentage" in args and "value" not in args:
+            args["value"] = args["percentage"]
         return await super().execute(context, args, dry_run=dry_run)
