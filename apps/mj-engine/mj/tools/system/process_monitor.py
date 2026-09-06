@@ -23,7 +23,12 @@ class ProcessMonitorTool(BaseTool):
     """Safely inspects, lists, ranks, searches, and counts running Windows processes."""
 
     name = "system.process_monitor"
-    description = "Inspect, search, rank, and count running Windows processes and resource metrics"
+    description = (
+        "Inspect, search, rank, and count running Windows background processes by executable/process "
+        "name, including CPU and memory usage, PID, and whether a program is running at all. Use this "
+        "for 'is X running', 'how much RAM/CPU is X using', or process counts/lists. Do NOT use for "
+        "questions about a visible desktop window's on-screen state - use system.find_window for that."
+    )
     risk_level = RiskLevel.LOW
     side_effect = SideEffectType.READ_ONLY
     args_schema = ProcessMonitorArgs

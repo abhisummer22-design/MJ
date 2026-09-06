@@ -151,7 +151,12 @@ class FindWindowTool(WindowControlTool):
     """Convenience tool for finding windows by title, process, or application name."""
 
     name = "system.find_window"
-    description = "Find a specific desktop window by title query, executable name, or application name"
+    description = (
+        "Find a specific OPEN, VISIBLE desktop window by title, executable, or application name. "
+        "Use only for questions about a window's on-screen state (is it open, minimized, its position). "
+        "Do NOT use for CPU/RAM usage, process status, or 'is X running in the background' - use "
+        "system.process_monitor for that instead."
+    )
     risk_level = RiskLevel.LOW
     side_effect = SideEffectType.READ_ONLY
 

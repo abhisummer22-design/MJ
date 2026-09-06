@@ -15,7 +15,10 @@ class WebSearchTool(BaseTool):
 
     name: str = "web.search"
     description: str = (
-        "Execute live search on the web to find information, websites, latest news, and documentation."
+        "Execute a quick live web search and return text results/answers directly, WITHOUT opening a "
+        "visible browser window. Use this by default for 'search for X', questions, news, facts, or "
+        "documentation lookups. Do NOT use browser.search unless the user explicitly wants to see a "
+        "browser open or continue browsing afterward."
     )
     risk_level: RiskLevel = RiskLevel.LOW
     side_effect: SideEffectType = SideEffectType.READ_ONLY

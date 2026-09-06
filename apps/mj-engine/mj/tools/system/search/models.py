@@ -95,7 +95,9 @@ class SearchFilesArgs(BaseModel):
     created_after: str | None = Field(default=None, description="Optional ISO-8601 date lower bound for creation time")
     created_before: str | None = Field(default=None, description="Optional ISO-8601 date upper bound for creation time")
     modified_after: str | None = Field(default=None, description="Optional ISO-8601 date lower bound for modified time")
-    modified_before: str | None = Field(default=None, description="Optional ISO-8601 date upper bound for modified time")
+    modified_before: str | None = Field(
+        default=None, description="Optional ISO-8601 date upper bound for modified time"
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -113,8 +115,12 @@ class SearchFilesArgs(BaseModel):
 
         data["query"] = q_str
 
-        # Validate scope string if present ('path' is an accepted alias for 'scope')
-        scope = data.get("scope") or data.get("path")
+        # Validate scope string if present ('path'/'location'/'folder'/'directory' are accepted
+        # aliases for 'scope' - verified live: Gemini Live sends 'location' as often as 'path'
+        # for the same request, so both must be handled.
+        scope = (
+            data.get("scope") or data.get("path") or data.get("location") or data.get("folder") or data.get("directory")
+        )
         if scope is not None:
             scope_str = str(scope).strip()
             if any(c in scope_str for c in cls.FORBIDDEN_CHARS):

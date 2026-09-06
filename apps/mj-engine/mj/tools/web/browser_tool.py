@@ -6,7 +6,7 @@ Browser tools NEVER directly own or instantiate Playwright lifecycle.
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from mj.domain.enums import RiskLevel
 from mj.execution.models import ExecutionContext
@@ -48,6 +48,19 @@ class BrowserSearchArgs(BaseModel):
     session_id: str = Field(default="default", description="Target browser session identifier")
     timeout_ms: int = Field(default=15000, description="Search timeout in milliseconds")
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_engine_alias(cls, data: Any) -> Any:
+        # Verified live: Gemini Live sends 'search_engine' for this exact key, silently
+        # dropped by extra="ignore" - the search then always ran on the default engine
+        # regardless of which one was actually requested.
+        if isinstance(data, dict) and not data.get("engine"):
+            for alias in ("search_engine", "browser_engine", "provider"):
+                if data.get(alias):
+                    data["engine"] = data[alias]
+                    break
+        return data
+
 
 class TypeArgs(BaseModel):
     """Arguments for browser.type tool."""
@@ -75,6 +88,19 @@ class ScrollArgs(BaseModel):
     pixels: int = Field(default=500, description="Pixel distance to scroll (50 - 5000)")
     session_id: str = Field(default="default", description="Target browser session identifier")
     timeout_ms: int = Field(default=15000, description="Operation timeout in milliseconds")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_pixels_alias(cls, data: Any) -> Any:
+        # Verified live: Gemini Live sends 'amount' for this exact key, silently dropped by
+        # extra="ignore" - the scroll distance then silently fell back to the 500px default
+        # regardless of what distance was actually requested.
+        if isinstance(data, dict) and "pixels" not in data:
+            for alias in ("amount", "distance", "scroll_amount"):
+                if data.get(alias) is not None:
+                    data["pixels"] = data[alias]
+                    break
+        return data
 
 
 class HistoryArgs(BaseModel):
@@ -160,7 +186,11 @@ class BrowserSearchTool(BaseTool):
     """Tool to perform a search query directly in the browser UI."""
 
     name: str = "browser.search"
-    description: str = "Perform a search query using a browser search engine (Google, YouTube, DuckDuckGo, Bing)."
+    description: str = (
+        "Open the visible browser and perform an on-page search using a specific search engine "
+        "(Google, YouTube, DuckDuckGo, Bing). Use only when the user explicitly wants the browser "
+        "opened or wants to keep browsing after the search - for a quick text answer use web.search instead."
+    )
     risk_level: RiskLevel = RiskLevel.LOW
     side_effect: SideEffectType = SideEffectType.REVERSIBLE_SIDE_EFFECT
     args_schema: type[BrowserSearchArgs] = BrowserSearchArgs

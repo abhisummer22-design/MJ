@@ -24,3 +24,10 @@ def test_explicit_scope_wins_over_path_alias():
 def test_no_scope_or_path_falls_back_to_default():
     args = SearchFilesArgs.model_validate({"query": "report.pdf"})
     assert args.scope == "Downloads"
+
+
+def test_location_alias_maps_to_scope():
+    """Verified live: on a later run Gemini Live sent 'location' instead of 'path' for the
+    same request, showing the model's guessed key name is not even consistent run to run."""
+    args = SearchFilesArgs.model_validate({"query": "report.pdf", "location": "Documents"})
+    assert args.scope == "Documents"
