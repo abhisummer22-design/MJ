@@ -1,12 +1,21 @@
 """Global pytest configuration and fixtures with complete database isolation."""
 
+import os
 from collections.abc import Generator
+
+# Must be set before anything imports and caches Settings. Code paths that reach for
+# ambient settings rather than the app's injected ones (the task planner's AI provider
+# lookup, for one) would otherwise pick up the developer's real .env and make live
+# calls to Groq/Gemini during the test run.
+os.environ["APP_ENV"] = "test"
 
 import pytest
 from fastapi.testclient import TestClient
 
 from mj.core.config import Settings, get_settings
 from mj.main import create_app
+
+get_settings.cache_clear()
 
 
 @pytest.fixture

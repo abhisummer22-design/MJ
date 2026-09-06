@@ -7,8 +7,14 @@ from mj.core.config import Settings
 
 
 def test_default_settings() -> None:
-    """Validate baseline default configuration values."""
-    settings = Settings(_env_file=None)
+    """Validate baseline default configuration values.
+
+    Ambient environment is cleared as well as the env file: this asserts what the
+    defaults are, so it must not inherit whatever the test runner or developer shell
+    happens to export (conftest sets APP_ENV=test for the suite).
+    """
+    with patch.dict(os.environ, {}, clear=True):
+        settings = Settings(_env_file=None)
     assert settings.APP_NAME == "MJ"
     assert settings.APP_ENV == "development"
     assert settings.APP_HOST == "127.0.0.1"

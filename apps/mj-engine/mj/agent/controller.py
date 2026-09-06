@@ -9,6 +9,7 @@ from mj.agent.errors import DuplicateRunError
 from mj.agent.events import emit_agent_event
 from mj.agent.loop import AgentLoop
 from mj.agent.models import AgentResult, AgentState, AgentStatus
+from mj.agent.planner import TaskPlanner
 from mj.agent.policy import AgentPolicyConfig
 from mj.context import ContextManager
 from mj.decision.models import RouteType, TargetCapability
@@ -53,6 +54,7 @@ class AgentController:
         recovery_engine: RecoveryEngine | None = None,
         tool_registry: ToolRegistry | None = None,
         browser_planner: BrowserGoalPlanner | None = None,
+        task_planner: TaskPlanner | None = None,
         policy_config: AgentPolicyConfig | None = None,
     ) -> None:
         self.tool_registry = tool_registry or get_default_tool_registry()
@@ -67,6 +69,10 @@ class AgentController:
         self.verification_engine = verification_engine or VerificationEngine()
         self.recovery_engine = recovery_engine or RecoveryEngine(registry=self.tool_registry)
         self.browser_planner = browser_planner or BrowserGoalPlanner(registry=self.tool_registry)
+        self.task_planner = task_planner or TaskPlanner(
+            tool_registry=self.tool_registry,
+            resolve_fn=self._resolve_tool_and_args,
+        )
         self.orchestrator = orchestrator or ActionOrchestrator(
             dispatcher=ToolDispatcher(registry=self.tool_registry),
             permission_engine=self.permission_engine,
@@ -285,9 +291,21 @@ class AgentController:
                     error=err_msg,
                 )
 
-        # Standard Tool Execution Flow
-        tool_name, tool_args = self._resolve_tool_and_args(route_decision, resolved_req, user_input)
-        if tool_name is None:
+        # Standard Tool Execution Flow - one request may decompose into several steps.
+        def _resolve_part(part_text: str) -> Any:
+            """Re-extract entities for one part of a chained request, against the same
+            conversation context but only that part's own text."""
+            part_normalized = self.nlp_service.normalize(raw_text=part_text, session_id=session_id)
+            return self.entity_service.resolve_request(
+                normalized_input=part_normalized,
+                context=conv_ctx,
+                references=references,
+            )
+
+        planned_steps = await self.task_planner.create_plan(
+            user_input, route_decision, resolved_req, sub_resolver=_resolve_part
+        )
+        if not planned_steps:
             # No registered capability matched this request. Say so honestly instead of
             # falling back to an unrelated tool and reporting a fabricated success.
             summary = "I'm not sure what specific action to take here - could you be more specific (which app, file, or folder)?"
@@ -296,26 +314,31 @@ class AgentController:
             await emit_agent_event("AGENT_COMPLETED", {"agent_run_id": state.agent_run_id, "summary": summary})
             return AgentResult(status=AgentStatus.COMPLETED, task_id=task_id, summary=summary)
 
-        call = ToolCall(
-            call_id=f"call_{uuid.uuid4().hex[:8]}",
-            tool_name=tool_name,
-            arguments=tool_args,
-            task_id=task_id,
-            step_id="step_1",
-        )
-        step = TaskStep(
-            step_id="step_1",
-            task_id=task_id,
-            sequence=0,
-            description=f"Execute {tool_name}",
-            tool_call=call,
-        )
+        steps: list[TaskStep] = []
+        for index, planned in enumerate(planned_steps):
+            step_id = f"step_{index + 1}"
+            steps.append(
+                TaskStep(
+                    step_id=step_id,
+                    task_id=task_id,
+                    sequence=index,
+                    description=planned.description,
+                    tool_call=ToolCall(
+                        call_id=f"call_{uuid.uuid4().hex[:8]}",
+                        tool_name=planned.tool_name,
+                        arguments=planned.arguments,
+                        task_id=task_id,
+                        step_id=step_id,
+                    ),
+                )
+            )
+
         task = Task(
             task_id=task_id,
             user_request=user_input,
             session_id=session_id,
             conversation_id=conversation_id,
-            steps=[step],
+            steps=steps,
         )
 
         exec_context = ExecutionContext(
@@ -331,8 +354,18 @@ class AgentController:
         # Update working context if completed
         if result.status == AgentStatus.COMPLETED:
             summary = result.summary
-            if step.tool_call and step.tool_call.tool_name == "web.search" and step.tool_result and step.tool_result.data:
-                data = step.tool_result.data
+            # A plan can hold several steps now, so find the web search rather than
+            # assuming the task's only step was one.
+            search_step = next(
+                (
+                    s
+                    for s in task.steps
+                    if s.tool_call and s.tool_call.tool_name == "web.search" and s.tool_result and s.tool_result.data
+                ),
+                None,
+            )
+            if search_step:
+                data = search_step.tool_result.data
                 results = data.get("results", [])
                 if results:
                     top_items = [f"- [{r.get('title', '')}]({r.get('url', '')}): {r.get('snippet', '')}" for r in results[:3]]
