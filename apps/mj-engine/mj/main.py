@@ -23,6 +23,7 @@ from mj.api.routes.sessions import router as sessions_router
 from mj.api.routes.settings import router as settings_router
 from mj.api.routes.status import router as status_router
 from mj.api.routes.system import router as system_router
+from mj.api.routes.tasks import router as tasks_router
 from mj.api.routes.voice_ws import router as voice_ws_router
 from mj.api.routes.web import router as web_router
 from mj.api.routes.ws import router as ws_router
@@ -113,7 +114,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 1. Initialize SQLite Database Schema
     await init_database(settings)
 
-    # 2. Pre-warm the local semantic-memory embedding model in the background so the
+    # 2. Any task still recorded as running belongs to the process that just died, so
+    # mark it resumable rather than leaving it stuck in that state forever.
+    from mj.agent.task_store import recover_interrupted_tasks
+
+    await recover_interrupted_tasks()
+
+    # 3. Pre-warm the local semantic-memory embedding model in the background so the
     # first real chat message isn't the one paying the one-time model load cost.
     # Skipped in tests: it downloads/loads an ONNX model, which pytest runs don't need.
     if settings.APP_ENV != "test":
@@ -241,6 +248,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(confirmations_router)
     app.include_router(settings_router)
     app.include_router(logs_router)
+    app.include_router(tasks_router)
     app.include_router(ws_router)
     app.include_router(voice_ws_router)
 

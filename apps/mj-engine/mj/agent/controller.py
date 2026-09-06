@@ -11,10 +11,11 @@ from mj.agent.loop import AgentLoop
 from mj.agent.models import AgentResult, AgentState, AgentStatus
 from mj.agent.planner import TaskPlanner
 from mj.agent.policy import AgentPolicyConfig
+from mj.agent.task_store import RESUMABLE_STATUSES, load_task, remaining_steps, save_task
 from mj.context import ContextManager
 from mj.decision.models import RouteType, TargetCapability
 from mj.decision.router import DecisionRouter
-from mj.domain.enums import DecisionType
+from mj.domain.enums import DecisionType, TaskStatus
 from mj.domain.task import Task, TaskStep
 from mj.domain.tool import ToolCall
 from mj.entities import EntityService
@@ -85,8 +86,65 @@ class AgentController:
             verification_engine=self.verification_engine,
             recovery_engine=self.recovery_engine,
             policy_config=self.config,
+            task_saver=save_task,
         )
         self._active_sessions: set[str] = set()
+
+    async def resume_task(self, task_id: str, request_id: str | None = None) -> AgentResult:
+        """Continue a paused or interrupted task from where it stopped.
+
+        Steps already recorded as COMPLETED are skipped by AgentLoop, so this performs
+        only the work that never happened.
+        """
+        loaded = await load_task(task_id)
+        if loaded is None:
+            return AgentResult(
+                status=AgentStatus.FAILED,
+                task_id=task_id,
+                summary=f"No stored task found with id '{task_id}'.",
+                error="TASK_NOT_FOUND",
+            )
+
+        task, status = loaded
+        if status not in RESUMABLE_STATUSES:
+            return AgentResult(
+                status=AgentStatus.FAILED,
+                task_id=task_id,
+                summary=f"Task '{task_id}' is {status} and cannot be resumed.",
+                error="TASK_NOT_RESUMABLE",
+            )
+
+        pending = remaining_steps(task)
+        if pending == 0:
+            await save_task(task, TaskStatus.COMPLETED, summary="All steps were already completed.")
+            return AgentResult(
+                status=AgentStatus.COMPLETED,
+                task_id=task_id,
+                summary="All steps were already completed.",
+            )
+
+        run_id = f"run_{uuid.uuid4().hex[:8]}"
+        req_id = request_id or f"req_{uuid.uuid4().hex[:8]}"
+        state = AgentState(
+            agent_run_id=run_id,
+            request_id=req_id,
+            session_id=task.session_id,
+            conversation_id=task.conversation_id,
+            user_request=task.user_request,
+            status=AgentStatus.EXECUTING,
+        )
+        exec_context = ExecutionContext(
+            request_id=req_id,
+            session_id=task.session_id,
+            conversation_id=task.conversation_id,
+            task_id=task.task_id,
+        )
+
+        await emit_agent_event(
+            "AGENT_RESUMED",
+            {"agent_run_id": run_id, "task_id": task_id, "remaining_steps": pending},
+        )
+        return await self.loop.run_task(task, state, exec_context)
 
     async def handle_user_request(
         self,

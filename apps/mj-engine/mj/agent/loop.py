@@ -1,8 +1,12 @@
 """AgentLoop executing continuous multi-step task workflows with strict bounds and checkpoint guards."""
 
+from collections.abc import Awaitable, Callable
+from typing import Any
+
 from mj.agent.events import emit_agent_event
 from mj.agent.models import AgentResult, AgentState, AgentStatus
 from mj.agent.policy import AgentPolicyConfig
+from mj.domain.enums import TaskStatus, TaskStepStatus
 from mj.domain.task import Task
 from mj.execution.models import ExecutionContext
 from mj.execution.orchestrator import ActionOrchestrator
@@ -23,12 +27,33 @@ class AgentLoop:
         verification_engine: VerificationEngine,
         recovery_engine: RecoveryEngine,
         policy_config: AgentPolicyConfig | None = None,
+        task_saver: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.permission_engine = permission_engine
         self.verification_engine = verification_engine
         self.recovery_engine = recovery_engine
         self.config = policy_config or AgentPolicyConfig()
+        # Optional so the loop can be exercised without a database; the controller
+        # supplies mj.agent.task_store.save_task in the running engine.
+        self.task_saver = task_saver
+
+    async def _save(
+        self,
+        task: Task,
+        status: TaskStatus,
+        summary: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Record task progress, never letting a persistence problem stop execution."""
+        if self.task_saver is None:
+            return
+        try:
+            await self.task_saver(task, status, summary=summary, error_message=error_message)
+        except Exception:
+            import logging
+
+            logging.getLogger("mj.agent.loop").warning("Failed to persist task state", exc_info=True)
 
     async def run_task(
         self,
@@ -36,14 +61,27 @@ class AgentLoop:
         state: AgentState,
         context: ExecutionContext,
     ) -> AgentResult:
-        """Execute a multi-step task with bounded iterations and checkpoint safety."""
-        completed_step_count = 0
+        """Execute a multi-step task with bounded iterations and checkpoint safety.
+
+        Steps already marked COMPLETED are skipped, so calling this again on a task
+        loaded from the database resumes it instead of redoing finished work.
+        """
+        completed_step_count = sum(1 for s in task.steps if s.status == TaskStepStatus.COMPLETED)
         total_steps = len(task.steps)
+        await self._save(task, TaskStatus.RUNNING)
 
         for step in task.steps:
+            # Already done on an earlier run of this task - resuming must not repeat it.
+            if step.status == TaskStepStatus.COMPLETED:
+                continue
+
             # Checkpoint 1: Cancellation check before step
             if state.cancellation_requested:
                 state.status = AgentStatus.CANCELLED
+                task.current_step_id = step.step_id
+                # Saved as PAUSED, not cancelled: the finished steps are real work and
+                # the rest can still be picked up later.
+                await self._save(task, TaskStatus.PAUSED, summary="Paused by user interrupt.")
                 await emit_agent_event(
                     "AGENT_CANCELLED",
                     {
@@ -56,6 +94,7 @@ class AgentLoop:
                     status=AgentStatus.CANCELLED,
                     task_id=task.task_id,
                     summary="Task was cancelled by user.",
+                    metadata={"resumable": True, "completed_steps": completed_step_count},
                 )
 
             # Checkpoint 2: Iteration bound check
@@ -207,10 +246,13 @@ class AgentLoop:
             # Checkpoint 3: Cancellation check after execution
             if state.cancellation_requested:
                 state.status = AgentStatus.CANCELLED
+                task.current_step_id = step.step_id
+                await self._save(task, TaskStatus.PAUSED, summary="Paused by user interrupt.")
                 return AgentResult(
                     status=AgentStatus.CANCELLED,
                     task_id=task.task_id,
                     summary="Task was cancelled by user.",
+                    metadata={"resumable": True, "completed_steps": completed_step_count},
                 )
 
             # 3. Post-Execution Verification
@@ -268,6 +310,13 @@ class AgentLoop:
                 if recovered_eval.outcome != EvaluationOutcome.SUCCESS:
                     state.status = AgentStatus.FAILED
                     is_partial = completed_step_count > 0
+                    task.current_step_id = step.step_id
+                    await self._save(
+                        task,
+                        TaskStatus.FAILED,
+                        summary=f"Task stopped at step '{step.step_id}': {recovered_eval.summary}",
+                        error_message="STEP_EXECUTION_FAILED",
+                    )
                     await emit_agent_event(
                         "AGENT_FAILED",
                         {
@@ -285,9 +334,14 @@ class AgentLoop:
                         error="STEP_EXECUTION_FAILED",
                     )
 
-            # Step succeeded & verified
+            # Step succeeded & verified. Nothing marked a successful step COMPLETED
+            # before - only the recovery strategies did - so a resumed task had no way
+            # to tell finished steps from pending ones.
+            step.status = TaskStepStatus.COMPLETED
             completed_step_count += 1
             state.last_result = step.tool_result.data if step.tool_result else None
+            task.current_step_id = step.step_id
+            await self._save(task, TaskStatus.RUNNING)
 
             await emit_agent_event(
                 "AGENT_STEP_COMPLETED",
@@ -302,6 +356,11 @@ class AgentLoop:
 
         # All Steps Completed and Verified
         state.status = AgentStatus.COMPLETED
+        await self._save(
+            task,
+            TaskStatus.COMPLETED,
+            summary=f"All {completed_step_count} task step(s) completed and verified successfully.",
+        )
         await emit_agent_event(
             "AGENT_COMPLETED",
             {
