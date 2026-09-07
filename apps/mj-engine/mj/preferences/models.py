@@ -36,6 +36,19 @@ class VoiceName(str, Enum):
     CHARON = "Charon"
 
 
+class WakeWord(str, Enum):
+    """Pretrained wake phrases openWakeWord ships with.
+
+    There is no pretrained "hey MJ" - producing one is a model-training project of its
+    own - so "hey jarvis" is the default as the closest fit for what MJ is.
+    """
+
+    HEY_JARVIS = "hey_jarvis"
+    HEY_MYCROFT = "hey_mycroft"
+    ALEXA = "alexa"
+    HEY_RHASSPY = "hey_rhasspy"
+
+
 class UserPreferences(BaseModel):
     """The complete set of preferences, with the defaults MJ ships with."""
 
@@ -61,6 +74,17 @@ class UserPreferences(BaseModel):
             "Whether MJ surfaces things it noticed (unfinished tasks, waiting approvals, "
             "system strain) without being asked. Off until the user turns it on."
         ),
+    )
+    wake_word_enabled: bool = Field(
+        default=False,
+        description=(
+            "Whether MJ listens continuously for its wake word. Off until the user turns "
+            "it on: always-on listening is the user's call, not a default."
+        ),
+    )
+    wake_word: WakeWord = Field(
+        default=WakeWord.HEY_JARVIS,
+        description="Phrase that starts a voice conversation when always-on listening is enabled",
     )
 
 

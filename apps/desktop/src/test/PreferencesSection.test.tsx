@@ -22,11 +22,14 @@ const mockPrefs: PreferencesResponse = {
     voice_name: "Kore",
     memory_capture_enabled: true,
     proactive_enabled: false,
+    wake_word_enabled: false,
+    wake_word: "hey_jarvis",
   },
   options: {
     reply_language: ["auto", "hinglish", "hindi", "english"],
     reply_style: ["short", "detailed"],
     voice_name: ["Kore", "Leda", "Aoede", "Puck", "Charon"],
+    wake_word: ["hey_jarvis", "hey_mycroft", "alexa", "hey_rhasspy"],
   },
 };
 

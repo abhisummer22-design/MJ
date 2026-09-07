@@ -1486,3 +1486,29 @@ body, html, #root {
   color: #fca5a5;
   font-size: 0.72rem;
 }
+
+/* Wake word listening indicator */
+.wake-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #86efac;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid rgba(134, 239, 172, 0.35);
+  border-radius: 999px;
+  background: rgba(134, 239, 172, 0.08);
+}
+
+.wake-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  animation: wake-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes wake-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}

@@ -12,6 +12,7 @@ interface AppShellProps {
   onOpenSettings: () => void;
   onOpenVoice: () => void;
   onOpenLogs: () => void;
+  wakeListening?: boolean;
   children: React.ReactNode;
   footer: React.ReactNode;
 }
@@ -25,6 +26,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenSettings,
   onOpenVoice,
   onOpenLogs,
+  wakeListening = false,
   children,
   footer,
 }) => {
@@ -41,6 +43,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             backendInfo={backendInfo}
             onRefresh={onRefreshStatus}
           />
+          {wakeListening && (
+            <span className="wake-indicator" title="Listening for the wake word">
+              <span className="wake-dot" />
+              Listening
+            </span>
+          )}
           <button
             type="button"
             className="voice-open-btn"

@@ -11,6 +11,7 @@ import { SettingsPanel } from "./components/settings/SettingsPanel";
 import { VoicePanel } from "./components/voice/VoicePanel";
 import { LogsPanel } from "./components/logviewer/LogsPanel";
 import { SuggestionsStrip } from "./components/proactive/SuggestionsStrip";
+import { useWakeWord } from "./hooks/useWakeWord";
 import "./App.css";
 
 export function App() {
@@ -19,6 +20,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  // Hearing the wake word opens the voice panel; it never starts talking on its own.
+  const { listening: wakeListening } = useWakeWord(() => setVoiceOpen(true));
 
   const messages = useChatStore((s) => s.messages);
   const loadMessages = useChatStore((s) => s.loadMessages);
@@ -75,6 +78,7 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenVoice={() => setVoiceOpen(true)}
         onOpenLogs={() => setLogsOpen(true)}
+        wakeListening={wakeListening}
         footer={
           <InputBar
             onSendMessage={handleSendMessage}

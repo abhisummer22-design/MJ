@@ -36,6 +36,7 @@ const PREFERENCE_LABELS: Record<string, string> = {
   reply_language: "Reply language",
   reply_style: "Reply style",
   voice_name: "Voice",
+  wake_word: "Wake phrase",
 };
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) => {
@@ -206,7 +207,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
           {prefsError && <div className="settings-error">{prefsError}</div>}
 
           {prefs &&
-            (["reply_language", "reply_style", "voice_name"] as const).map((key) => (
+            (["reply_language", "reply_style", "voice_name", "wake_word"] as const).map((key) => (
               <div className="settings-pref-row" key={key}>
                 <label className="settings-pref-label" htmlFor={`pref-${key}`}>
                   {PREFERENCE_LABELS[key]}
@@ -253,6 +254,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
                   checked={prefs.preferences.proactive_enabled}
                   disabled={prefsBusy}
                   onChange={(e) => savePreference({ proactive_enabled: e.target.checked })}
+                />
+              </div>
+              <div className="settings-pref-row">
+                <label className="settings-pref-label" htmlFor="pref-wake">
+                  Always listen for the wake phrase
+                </label>
+                <input
+                  id="pref-wake"
+                  type="checkbox"
+                  className="settings-pref-checkbox"
+                  checked={prefs.preferences.wake_word_enabled}
+                  disabled={prefsBusy}
+                  onChange={(e) => savePreference({ wake_word_enabled: e.target.checked })}
                 />
               </div>
             </>

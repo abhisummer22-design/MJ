@@ -7,6 +7,7 @@ from mj.preferences.models import (
     ReplyStyle,
     UserPreferences,
     VoiceName,
+    WakeWord,
 )
 from mj.preferences.store import (
     cached_preferences,
@@ -22,6 +23,7 @@ __all__ = [
     "ReplyStyle",
     "UserPreferences",
     "VoiceName",
+    "WakeWord",
     "cached_preferences",
     "invalidate_cache",
     "load_preferences",

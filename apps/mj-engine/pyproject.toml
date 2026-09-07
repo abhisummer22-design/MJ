@@ -15,6 +15,7 @@ dependencies = [
     "psutil>=6.0.0",
     "google-genai>=1.0.0",
     "fastembed>=0.8.0",
+    "openwakeword>=0.6.0",
 ]
 
 [project.optional-dependencies]

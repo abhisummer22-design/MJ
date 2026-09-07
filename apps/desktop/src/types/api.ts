@@ -83,6 +83,8 @@ export interface UserPreferences {
   voice_name: string;
   memory_capture_enabled: boolean;
   proactive_enabled: boolean;
+  wake_word_enabled: boolean;
+  wake_word: string;
 }
 
 export interface Suggestion {

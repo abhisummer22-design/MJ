@@ -8,7 +8,15 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from mj.core.errors import InvalidRequestException
-from mj.preferences import ReplyLanguage, ReplyStyle, UserPreferences, VoiceName, load_preferences, save_preferences
+from mj.preferences import (
+    ReplyLanguage,
+    ReplyStyle,
+    UserPreferences,
+    VoiceName,
+    WakeWord,
+    load_preferences,
+    save_preferences,
+)
 from mj.security.auth import require_auth
 
 router = APIRouter(tags=["preferences"], dependencies=[Depends(require_auth)])
@@ -35,6 +43,11 @@ class UpdatePreferencesRequest(BaseModel):
         default=None,
         description="Whether MJ surfaces things it noticed without being asked",
     )
+    wake_word_enabled: bool | None = Field(
+        default=None,
+        description="Whether MJ listens continuously for its wake word",
+    )
+    wake_word: WakeWord | None = Field(default=None, description="Phrase that starts a voice conversation")
 
 
 def _options() -> dict[str, list[str]]:
@@ -42,6 +55,7 @@ def _options() -> dict[str, list[str]]:
         "reply_language": [v.value for v in ReplyLanguage],
         "reply_style": [v.value for v in ReplyStyle],
         "voice_name": [v.value for v in VoiceName],
+        "wake_word": [v.value for v in WakeWord],
     }
 
 
