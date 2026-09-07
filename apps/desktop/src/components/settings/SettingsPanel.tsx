@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../services/api";
-import type { AIKeysStatusResponse, ProviderKeyInfo, UpdateAIKeysPayload } from "../../types/api";
+import type {
+  AIKeysStatusResponse,
+  PreferencesResponse,
+  ProviderKeyInfo,
+  UpdateAIKeysPayload,
+  UpdatePreferencesPayload,
+} from "../../types/api";
 
 interface SettingsPanelProps {
   open: boolean;
@@ -26,12 +32,21 @@ function buildPayload(provider: ProviderKey, value: string): UpdateAIKeysPayload
   }
 }
 
+const PREFERENCE_LABELS: Record<string, string> = {
+  reply_language: "Reply language",
+  reply_style: "Reply style",
+  voice_name: "Voice",
+};
+
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) => {
   const [status, setStatus] = useState<AIKeysStatusResponse | null>(null);
   const [inputs, setInputs] = useState<Record<ProviderKey, string>>({ primary: "", groq: "", gemini: "" });
   const [busy, setBusy] = useState<ProviderKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<PreferencesResponse | null>(null);
+  const [prefsBusy, setPrefsBusy] = useState(false);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -43,13 +58,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
     }
   }, []);
 
+  // Preferences report their own failures: they load independently of the API keys, and
+  // sharing one error slot meant whichever request failed last hid the other's message.
+  const loadPreferences = useCallback(async () => {
+    try {
+      setPrefsError(null);
+      setPrefs(await api.getPreferences());
+    } catch (err) {
+      setPrefsError(err instanceof Error ? err.message : "Failed to load preferences.");
+    }
+  }, []);
+
+  const savePreference = async (payload: UpdatePreferencesPayload) => {
+    try {
+      setPrefsBusy(true);
+      setPrefsError(null);
+      setSavedMessage(null);
+      setPrefs(await api.updatePreferences(payload));
+      setSavedMessage("Preference saved.");
+    } catch (err) {
+      setPrefsError(err instanceof Error ? err.message : "Failed to save preference.");
+    } finally {
+      setPrefsBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (open) {
       loadStatus();
+      loadPreferences();
       setInputs({ primary: "", groq: "", gemini: "" });
       setSavedMessage(null);
     }
-  }, [open, loadStatus]);
+  }, [open, loadStatus, loadPreferences]);
 
   if (!open) {
     return null;
@@ -155,6 +196,52 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
           {renderRow("primary", status?.primary)}
           {renderRow("groq", status?.groq)}
           {renderRow("gemini", status?.gemini)}
+
+          <h3 className="settings-section-title">Preferences</h3>
+          <p className="settings-hint">
+            How MJ talks back, and whether it keeps what you ask it to remember. Applies to the next
+            message and the next voice session.
+          </p>
+
+          {prefsError && <div className="settings-error">{prefsError}</div>}
+
+          {prefs &&
+            (["reply_language", "reply_style", "voice_name"] as const).map((key) => (
+              <div className="settings-pref-row" key={key}>
+                <label className="settings-pref-label" htmlFor={`pref-${key}`}>
+                  {PREFERENCE_LABELS[key]}
+                </label>
+                <select
+                  id={`pref-${key}`}
+                  className="settings-pref-select"
+                  value={prefs.preferences[key]}
+                  disabled={prefsBusy}
+                  onChange={(e) => savePreference({ [key]: e.target.value })}
+                >
+                  {(prefs.options[key] || []).map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+
+          {prefs && (
+            <div className="settings-pref-row">
+              <label className="settings-pref-label" htmlFor="pref-memory">
+                Remember what I tell it
+              </label>
+              <input
+                id="pref-memory"
+                type="checkbox"
+                className="settings-pref-checkbox"
+                checked={prefs.preferences.memory_capture_enabled}
+                disabled={prefsBusy}
+                onChange={(e) => savePreference({ memory_capture_enabled: e.target.checked })}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

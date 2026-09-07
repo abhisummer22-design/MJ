@@ -15,6 +15,8 @@ import type {
   AIKeysStatusResponse,
   UpdateAIKeysPayload,
   SessionLogResponse,
+  PreferencesResponse,
+  UpdatePreferencesPayload,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -189,6 +191,23 @@ export class ApiClient {
    */
   public async updateAIKeys(payload: UpdateAIKeysPayload): Promise<AIKeysStatusResponse> {
     return this.request<AIKeysStatusResponse>("/settings/ai-keys", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /**
+   * Fetch current user preferences and the values each one accepts.
+   */
+  public async getPreferences(): Promise<PreferencesResponse> {
+    return this.request<PreferencesResponse>("/preferences");
+  }
+
+  /**
+   * Update one or more preferences. Applied live, no restart needed.
+   */
+  public async updatePreferences(payload: UpdatePreferencesPayload): Promise<PreferencesResponse> {
+    return this.request<PreferencesResponse>("/preferences", {
       method: "PUT",
       body: JSON.stringify(payload),
     });

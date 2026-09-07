@@ -31,6 +31,7 @@ from mj.core.config import Settings, get_settings
 from mj.core.logging import get_logger
 from mj.core.session_logger import log_session_activity
 from mj.persistence.database import DatabaseManager
+from mj.preferences import ReplyLanguage, UserPreferences, load_preferences
 from mj.tools.registry import get_default_tool_registry
 from mj.voice.tool_bridge import build_function_declarations, gemini_name_to_mj
 from mj.voice.tool_executor import execute_voice_tool_call
@@ -38,7 +39,6 @@ from mj.voice.tool_executor import execute_voice_tool_call
 logger = get_logger("mj.voice.live_session")
 
 VOICE_MODEL = "gemini-2.5-flash-native-audio-latest"
-VOICE_NAME = "Kore"
 OUTPUT_SAMPLE_RATE_HZ = 24000
 INPUT_SAMPLE_RATE_HZ = 16000
 
@@ -82,6 +82,22 @@ def _format_memory_block(memory_context: list[dict[str, Any]]) -> str:
         return ""
     facts = "; ".join(item["content"] for item in memory_context)
     return f" Known facts about the user: {facts}."
+
+
+def _format_language_block(language: ReplyLanguage) -> str:
+    """Render the user's chosen reply language as one short instruction.
+
+    'auto' adds nothing: the base instruction already tells MJ to speak the user's
+    Hindi-English mix, and every extra sentence here is prefill cost on every turn.
+    """
+    if language == ReplyLanguage.AUTO:
+        return ""
+    spoken = {
+        ReplyLanguage.HINGLISH: "Hinglish (Hindi-English mix)",
+        ReplyLanguage.HINDI: "Hindi",
+        ReplyLanguage.ENGLISH: "English",
+    }[language]
+    return f" Hamesha {spoken} mein jawab do."
 
 
 def _tool_result_payload(result: Any) -> dict[str, Any]:
@@ -150,6 +166,16 @@ class LiveVoiceSession:
             logger.warning("Failed to fetch memory context for voice session", exc_info=True)
             return []
 
+    async def _fetch_preferences(self) -> UserPreferences:
+        """Load the user's preferences for this session, falling back to defaults."""
+        try:
+            async with self._get_db_manager().session() as db:
+                return await load_preferences(db)
+        except Exception as exc:
+            self._log_timing("VOICE_PREFERENCES_ERROR", f"error={exc!r}")
+            logger.warning("Failed to load preferences for voice session", exc_info=True)
+            return UserPreferences()
+
     async def _capture_memory(self, text: str) -> None:
         """Store an explicit memory statement from a completed user turn, if any.
 
@@ -160,6 +186,8 @@ class LiveVoiceSession:
             from mj.memory.manager import get_memory_manager
 
             async with self._get_db_manager().session() as db:
+                if not (await load_preferences(db)).memory_capture_enabled:
+                    return
                 await get_memory_manager().process_explicit_memory(text=text, db=db)
         except Exception as exc:
             self._log_timing("VOICE_MEMORY_ERROR", f"phase=capture error={exc!r}")
@@ -174,14 +202,25 @@ class LiveVoiceSession:
         """
         log_session_activity(session_id=self.session_id, event=event, details=details)
 
-    def _build_config(self, memory_context: list[dict[str, Any]] | None = None) -> types.LiveConnectConfig:
+    def _build_config(
+        self,
+        memory_context: list[dict[str, Any]] | None = None,
+        preferences: UserPreferences | None = None,
+    ) -> types.LiveConnectConfig:
         declarations = build_function_declarations(get_default_tool_registry())
+        prefs = preferences or UserPreferences()
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE_NAME))
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=prefs.voice_name.value)
+                )
             ),
-            system_instruction=SYSTEM_INSTRUCTION + _format_memory_block(memory_context or []),
+            system_instruction=(
+                SYSTEM_INSTRUCTION
+                + _format_language_block(prefs.reply_language)
+                + _format_memory_block(memory_context or [])
+            ),
             tools=[types.Tool(function_declarations=declarations)],
             thinking_config=types.ThinkingConfig(thinking_budget=0),
             output_audio_transcription=types.AudioTranscriptionConfig(),
@@ -213,7 +252,8 @@ class LiveVoiceSession:
 
         client = genai.Client(api_key=api_key)
         memory_context = await self._fetch_memory_context()
-        config = self._build_config(memory_context)
+        preferences = await self._fetch_preferences()
+        config = self._build_config(memory_context, preferences)
 
         try:
             async with client.aio.live.connect(model=VOICE_MODEL, config=config) as session:

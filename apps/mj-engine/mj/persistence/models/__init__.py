@@ -5,6 +5,7 @@ from mj.persistence.models.confirmation import ConfirmationRecord
 from mj.persistence.models.conversation import Conversation
 from mj.persistence.models.memory import MemoryRecord
 from mj.persistence.models.message import Message
+from mj.persistence.models.preference import PreferenceRecord
 from mj.persistence.models.session import Session
 from mj.persistence.models.task import TaskRecord
 
@@ -14,6 +15,7 @@ __all__ = [
     "Conversation",
     "MemoryRecord",
     "Message",
+    "PreferenceRecord",
     "Session",
     "TaskRecord",
 ]

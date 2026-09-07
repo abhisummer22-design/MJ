@@ -77,6 +77,20 @@ export interface UpdateAIKeysPayload {
   gemini_api_key?: string;
 }
 
+export interface UserPreferences {
+  reply_language: string;
+  reply_style: string;
+  voice_name: string;
+  memory_capture_enabled: boolean;
+}
+
+export interface PreferencesResponse {
+  preferences: UserPreferences;
+  options: Record<string, string[]>;
+}
+
+export type UpdatePreferencesPayload = Partial<UserPreferences>;
+
 export interface SessionLogResponse {
   path: string;
   exists: boolean;

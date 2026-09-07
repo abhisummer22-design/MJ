@@ -1,0 +1,84 @@
+"""User-controlled preference schema.
+
+Every preference here changes real behaviour somewhere. A settings screen full of
+switches that quietly do nothing is worse than no settings screen, so nothing is added
+to this model until the code that honours it exists.
+"""
+
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+
+class ReplyLanguage(str, Enum):
+    """Language MJ answers in, regardless of what the user typed."""
+
+    AUTO = "auto"
+    HINGLISH = "hinglish"
+    HINDI = "hindi"
+    ENGLISH = "english"
+
+
+class ReplyStyle(str, Enum):
+    """How much MJ says in a normal answer."""
+
+    SHORT = "short"
+    DETAILED = "detailed"
+
+
+class VoiceName(str, Enum):
+    """Gemini Live prebuilt voices MJ can speak with."""
+
+    KORE = "Kore"
+    LEDA = "Leda"
+    AOEDE = "Aoede"
+    PUCK = "Puck"
+    CHARON = "Charon"
+
+
+class UserPreferences(BaseModel):
+    """The complete set of preferences, with the defaults MJ ships with."""
+
+    reply_language: ReplyLanguage = Field(
+        default=ReplyLanguage.AUTO,
+        description="Language for replies; 'auto' mirrors whatever the user wrote in",
+    )
+    reply_style: ReplyStyle = Field(
+        default=ReplyStyle.SHORT,
+        description="Whether normal answers stay brief or expand into detail",
+    )
+    voice_name: VoiceName = Field(
+        default=VoiceName.KORE,
+        description="Prebuilt voice used for spoken replies",
+    )
+    memory_capture_enabled: bool = Field(
+        default=True,
+        description="Whether MJ stores facts the user explicitly asks it to remember",
+    )
+
+
+LANGUAGE_PROMPT_RULES: dict[ReplyLanguage, str] = {
+    ReplyLanguage.AUTO: (
+        "Reply in the language the user wrote in. Hindi gets Hindi, Hinglish gets Hinglish, "
+        "English gets English. Match their script as well as their language."
+    ),
+    ReplyLanguage.HINGLISH: (
+        "Always reply in Hinglish - Hindi written in the Latin script, mixed naturally with "
+        "English words - no matter which language the user wrote in."
+    ),
+    ReplyLanguage.HINDI: "Always reply in Hindi, in Devanagari script, no matter which language the user wrote in.",
+    ReplyLanguage.ENGLISH: "Always reply in English, no matter which language the user wrote in.",
+}
+
+STYLE_PROMPT_RULES: dict[ReplyStyle, str] = {
+    ReplyStyle.SHORT: (
+        "Keep it short. A simple question or an unconnected-capability reply is one or two "
+        "sentences. No headings, no numbered lists, and no emoji for those. Expand into "
+        "structure only when the user asks something that genuinely needs explanation."
+    ),
+    ReplyStyle.DETAILED: (
+        "Give a complete answer with the reasoning behind it, and use structure - short "
+        "paragraphs or lists - when it makes the answer easier to follow. Still no filler "
+        "and no repeating the question back."
+    ),
+}

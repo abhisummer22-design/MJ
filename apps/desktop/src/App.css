@@ -1353,3 +1353,47 @@ body, html, #root {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Preferences (inside Settings) */
+.settings-section-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #f1f5f9;
+  margin: 0.75rem 0 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid #334155;
+}
+
+.settings-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.settings-pref-label {
+  color: #cbd5e1;
+  font-size: 0.85rem;
+}
+
+.settings-pref-select {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #e2e8f0;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.8rem;
+  min-width: 150px;
+  cursor: pointer;
+}
+
+.settings-pref-select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-pref-checkbox {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}

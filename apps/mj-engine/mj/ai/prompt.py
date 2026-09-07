@@ -10,6 +10,7 @@ request/response route and the streaming route send an identical instruction.
 from typing import Any
 
 from mj.ai.base import ChatMessagePayload
+from mj.preferences.models import LANGUAGE_PROMPT_RULES, STYLE_PROMPT_RULES, UserPreferences
 from mj.tools.system.capabilities import CapabilityRegistry, get_default_capability_registry
 
 MJ_IDENTITY_NAME = "MJ"
@@ -130,8 +131,12 @@ def _format_memory_section(memory_context: list[dict[str, Any]] | None) -> str:
 def build_system_prompt(
     capability_registry: CapabilityRegistry | None = None,
     memory_context: list[dict[str, Any]] | None = None,
+    preferences: UserPreferences | None = None,
 ) -> str:
     """Return the full MJ system instruction reflecting current dynamic capability state."""
+    prefs = preferences or UserPreferences()
+    language_rule = LANGUAGE_PROMPT_RULES[prefs.reply_language]
+    style_rule = STYLE_PROMPT_RULES[prefs.reply_style]
     return f"""You are {MJ_IDENTITY_NAME}, the user's personal AI operating assistant on their \
 Windows PC.
 
@@ -167,12 +172,8 @@ or multi-platform tutorials as a substitute for doing the action. The user asked
 explicitly asks how to do it themselves.
 
 STYLE
-- Reply in the language the user wrote in. Hindi gets Hindi, Hinglish gets Hinglish, \
-English gets English. Match their script as well as their language.
-- Keep it short. A simple question or an unconnected-capability reply is one or two \
-sentences. No headings, no numbered lists, and no emoji for those.
-- Expand into structure only when the user asks something that genuinely needs \
-explanation or detail.
+- {language_rule}
+- {style_rule}
 - Never output partial or placeholder text. If you have nothing useful to say, say that \
 plainly in one sentence.{_format_memory_section(memory_context)}"""
 
@@ -187,6 +188,7 @@ def build_chat_messages(
     fallback_user_text: str | None = None,
     capability_registry: CapabilityRegistry | None = None,
     memory_context: list[dict[str, Any]] | None = None,
+    preferences: UserPreferences | None = None,
 ) -> list[ChatMessagePayload]:
     """Prepend the dynamic MJ system instruction to conversation history for an AI request.
 
@@ -197,6 +199,8 @@ def build_chat_messages(
         memory_context: Remembered facts/preferences relevant to this turn, from
             MemoryManager.get_memory_context(). Rendered as an extra system-prompt
             block when non-empty; omitted entirely otherwise.
+        preferences: The user's chosen reply language and style; defaults are used
+            when not supplied.
 
     Returns:
         Message list beginning with exactly one MJ system message.
@@ -205,8 +209,8 @@ def build_chat_messages(
     if not turns and fallback_user_text:
         turns = [ChatMessagePayload(role="user", content=fallback_user_text)]
 
-    if capability_registry is not None or memory_context:
-        system_prompt = build_system_prompt(capability_registry, memory_context=memory_context)
+    if capability_registry is not None or memory_context or preferences is not None:
+        system_prompt = build_system_prompt(capability_registry, memory_context=memory_context, preferences=preferences)
     else:
         system_prompt = MJ_SYSTEM_PROMPT
     return [ChatMessagePayload(role="system", content=system_prompt), *turns]

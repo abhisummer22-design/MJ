@@ -106,6 +106,9 @@ async def post_chat(
     async with db_manager.session() as db:
         from mj.memory.manager import get_memory_manager
         from mj.persistence.service import PersistenceService
+        from mj.preferences import load_preferences
+
+        preferences = await load_preferences(db)
 
         service = PersistenceService(db)
         conv = await service.resolve_active_conversation(session_id=session_id)
@@ -133,7 +136,8 @@ async def post_chat(
         # Long-term memory: capture an explicit "remember that..." statement if this
         # message is one, and retrieve facts relevant to this message for the prompt.
         memory_manager = get_memory_manager()
-        await memory_manager.process_explicit_memory(text=user_text, db=db)
+        if preferences.memory_capture_enabled:
+            await memory_manager.process_explicit_memory(text=user_text, db=db)
         memory_context = await memory_manager.get_memory_context(query=user_text, db=db)
 
     # Transaction 1 is fully committed & closed before AI network call
@@ -163,7 +167,10 @@ async def post_chat(
         # Conversational / informational request: generate through LLM provider
         history_payload = [ChatMessagePayload(role=m.role, content=m.content) for m in raw_history]
         messages_payload = build_chat_messages(
-            history_payload, fallback_user_text=user_text, memory_context=memory_context
+            history_payload,
+            fallback_user_text=user_text,
+            memory_context=memory_context,
+            preferences=preferences,
         )
 
         provider: AIProvider = get_ai_provider(settings)
