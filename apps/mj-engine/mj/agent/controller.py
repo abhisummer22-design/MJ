@@ -11,7 +11,13 @@ from mj.agent.loop import AgentLoop
 from mj.agent.models import AgentResult, AgentState, AgentStatus
 from mj.agent.planner import TaskPlanner
 from mj.agent.policy import AgentPolicyConfig
-from mj.agent.task_store import RESUMABLE_STATUSES, load_task, remaining_steps, save_task
+from mj.agent.task_store import (
+    RESUMABLE_STATUSES,
+    StoredTaskUnreadableError,
+    load_task,
+    remaining_steps,
+    save_task,
+)
 from mj.context import ContextManager
 from mj.decision.models import RouteType, TargetCapability
 from mj.decision.router import DecisionRouter
@@ -96,7 +102,15 @@ class AgentController:
         Steps already recorded as COMPLETED are skipped by AgentLoop, so this performs
         only the work that never happened.
         """
-        loaded = await load_task(task_id)
+        try:
+            loaded = await load_task(task_id)
+        except StoredTaskUnreadableError as err:
+            return AgentResult(
+                status=AgentStatus.FAILED,
+                task_id=task_id,
+                summary=str(err),
+                error="TASK_UNREADABLE",
+            )
         if loaded is None:
             return AgentResult(
                 status=AgentStatus.FAILED,

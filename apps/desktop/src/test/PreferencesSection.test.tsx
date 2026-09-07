@@ -21,6 +21,7 @@ const mockPrefs: PreferencesResponse = {
     reply_style: "short",
     voice_name: "Kore",
     memory_capture_enabled: true,
+    proactive_enabled: false,
   },
   options: {
     reply_language: ["auto", "hinglish", "hindi", "english"],

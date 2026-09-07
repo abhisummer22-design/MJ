@@ -10,6 +10,7 @@ import { ConfirmationModal } from "./components/confirmation/ConfirmationModal";
 import { SettingsPanel } from "./components/settings/SettingsPanel";
 import { VoicePanel } from "./components/voice/VoicePanel";
 import { LogsPanel } from "./components/logviewer/LogsPanel";
+import { SuggestionsStrip } from "./components/proactive/SuggestionsStrip";
 import "./App.css";
 
 export function App() {
@@ -90,6 +91,7 @@ export function App() {
           />
         }
       >
+        <SuggestionsStrip />
         <ChatArea messages={messages} isLoading={isLoading && !isStreaming} />
       </AppShell>
       <ConfirmationModal confirmations={pendingConfirmations} />

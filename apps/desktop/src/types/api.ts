@@ -82,6 +82,22 @@ export interface UserPreferences {
   reply_style: string;
   voice_name: string;
   memory_capture_enabled: boolean;
+  proactive_enabled: boolean;
+}
+
+export interface Suggestion {
+  id: string;
+  kind: string;
+  title: string;
+  detail: string;
+  severity: "info" | "warning";
+  action: "none" | "resume_task" | "review_confirmations";
+  action_target: string | null;
+}
+
+export interface SuggestionsResponse {
+  enabled: boolean;
+  suggestions: Suggestion[];
 }
 
 export interface PreferencesResponse {

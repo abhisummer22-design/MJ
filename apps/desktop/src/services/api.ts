@@ -17,6 +17,7 @@ import type {
   SessionLogResponse,
   PreferencesResponse,
   UpdatePreferencesPayload,
+  SuggestionsResponse,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -194,6 +195,20 @@ export class ApiClient {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+  }
+
+  /**
+   * Fetch what MJ noticed. Returns nothing unless proactive assistance is enabled.
+   */
+  public async getSuggestions(): Promise<SuggestionsResponse> {
+    return this.request<SuggestionsResponse>("/proactive/suggestions");
+  }
+
+  /**
+   * Resume a paused or interrupted task from where it stopped.
+   */
+  public async resumeTask(taskId: string): Promise<{ task_id: string; status: string; summary: string }> {
+    return this.request(`/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST" });
   }
 
   /**

@@ -9,8 +9,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from mj.agent.task_store import RESUMABLE_STATUSES, list_tasks, load_task, remaining_steps
-from mj.core.errors import ResourceNotFoundException
+from mj.agent.task_store import (
+    RESUMABLE_STATUSES,
+    StoredTaskUnreadableError,
+    list_tasks,
+    load_task,
+    remaining_steps,
+)
+from mj.core.errors import InvalidRequestException, ResourceNotFoundException
 from mj.security.auth import require_auth
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(require_auth)])
@@ -111,7 +117,10 @@ async def get_task(task_id: str) -> TaskDetail:
 @router.post("/tasks/{task_id}/resume", response_model=ResumeTaskResponse)
 async def resume_task(task_id: str) -> ResumeTaskResponse:
     """Continue a paused or interrupted task from where it stopped."""
-    loaded = await load_task(task_id)
+    try:
+        loaded = await load_task(task_id)
+    except StoredTaskUnreadableError as err:
+        raise InvalidRequestException(str(err)) from err
     if loaded is None:
         raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
 
@@ -128,7 +137,10 @@ async def resume_task(task_id: str) -> ResumeTaskResponse:
 @router.get("/tasks/{task_id}/remaining", response_model=dict)
 async def get_remaining_steps(task_id: str) -> dict:
     """Report how many steps of a stored task still have work left."""
-    loaded = await load_task(task_id)
+    try:
+        loaded = await load_task(task_id)
+    except StoredTaskUnreadableError as err:
+        raise InvalidRequestException(str(err)) from err
     if loaded is None:
         raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
     task, status = loaded

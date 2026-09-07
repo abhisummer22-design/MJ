@@ -228,19 +228,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
             ))}
 
           {prefs && (
-            <div className="settings-pref-row">
-              <label className="settings-pref-label" htmlFor="pref-memory">
-                Remember what I tell it
-              </label>
-              <input
-                id="pref-memory"
-                type="checkbox"
-                className="settings-pref-checkbox"
-                checked={prefs.preferences.memory_capture_enabled}
-                disabled={prefsBusy}
-                onChange={(e) => savePreference({ memory_capture_enabled: e.target.checked })}
-              />
-            </div>
+            <>
+              <div className="settings-pref-row">
+                <label className="settings-pref-label" htmlFor="pref-memory">
+                  Remember what I tell it
+                </label>
+                <input
+                  id="pref-memory"
+                  type="checkbox"
+                  className="settings-pref-checkbox"
+                  checked={prefs.preferences.memory_capture_enabled}
+                  disabled={prefsBusy}
+                  onChange={(e) => savePreference({ memory_capture_enabled: e.target.checked })}
+                />
+              </div>
+              <div className="settings-pref-row">
+                <label className="settings-pref-label" htmlFor="pref-proactive">
+                  Point out things without being asked
+                </label>
+                <input
+                  id="pref-proactive"
+                  type="checkbox"
+                  className="settings-pref-checkbox"
+                  checked={prefs.preferences.proactive_enabled}
+                  disabled={prefsBusy}
+                  onChange={(e) => savePreference({ proactive_enabled: e.target.checked })}
+                />
+              </div>
+            </>
           )}
         </div>
       </div>

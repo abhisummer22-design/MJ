@@ -20,6 +20,7 @@ from mj.api.routes.confirmations import router as confirmations_router
 from mj.api.routes.health import router as health_router
 from mj.api.routes.logs import router as logs_router
 from mj.api.routes.preferences import router as preferences_router
+from mj.api.routes.proactive import router as proactive_router
 from mj.api.routes.sessions import router as sessions_router
 from mj.api.routes.settings import router as settings_router
 from mj.api.routes.status import router as status_router
@@ -251,6 +252,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(logs_router)
     app.include_router(tasks_router)
     app.include_router(preferences_router)
+    app.include_router(proactive_router)
     app.include_router(ws_router)
     app.include_router(voice_ws_router)
 

@@ -55,6 +55,13 @@ class UserPreferences(BaseModel):
         default=True,
         description="Whether MJ stores facts the user explicitly asks it to remember",
     )
+    proactive_enabled: bool = Field(
+        default=False,
+        description=(
+            "Whether MJ surfaces things it noticed (unfinished tasks, waiting approvals, "
+            "system strain) without being asked. Off until the user turns it on."
+        ),
+    )
 
 
 LANGUAGE_PROMPT_RULES: dict[ReplyLanguage, str] = {

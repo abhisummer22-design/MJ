@@ -31,6 +31,10 @@ class UpdatePreferencesRequest(BaseModel):
         default=None,
         description="Whether MJ stores facts the user asks it to remember",
     )
+    proactive_enabled: bool | None = Field(
+        default=None,
+        description="Whether MJ surfaces things it noticed without being asked",
+    )
 
 
 def _options() -> dict[str, list[str]]:

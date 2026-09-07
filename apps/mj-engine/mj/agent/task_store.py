@@ -63,16 +63,38 @@ async def save_task(
         return False
 
 
-async def load_task(task_id: str) -> tuple[Task, str] | None:
-    """Load a persisted task back into its domain model, with its stored status."""
-    try:
-        from mj.persistence.database import get_db_manager
+class StoredTaskUnreadableError(Exception):
+    """A task row exists but its stored plan cannot be read back.
 
+    Distinct from "no such task": the listing endpoints read raw rows and would happily
+    show this task, so reporting it as missing would contradict what the user can see.
+    """
+
+
+async def load_task(task_id: str) -> tuple[Task, str] | None:
+    """Load a persisted task back into its domain model, with its stored status.
+
+    Returns None when there is no such task, and raises StoredTaskUnreadableError when
+    the row is there but its plan will not parse.
+    """
+    from mj.persistence.database import get_db_manager
+
+    try:
         async with get_db_manager().session() as db:
             record = await TaskRepository(db).get(task_id)
             if record is None:
                 return None
-            return _to_domain(record), record.status
+            stored_status = record.status
+            steps_count = len(record.steps_json or [])
+            try:
+                return _to_domain(record), stored_status
+            except Exception as exc:
+                logger.warning("Stored task %s has %d unreadable step(s)", task_id, steps_count, exc_info=True)
+                raise StoredTaskUnreadableError(
+                    f"Task '{task_id}' is stored but its saved plan could not be read."
+                ) from exc
+    except StoredTaskUnreadableError:
+        raise
     except Exception:
         logger.warning("Failed to load task %s", task_id, exc_info=True)
         return None

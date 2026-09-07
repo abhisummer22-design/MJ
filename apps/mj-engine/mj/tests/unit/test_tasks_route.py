@@ -110,6 +110,21 @@ async def test_remaining_steps_endpoint(client: TestClient):
     assert body["status"] == "PAUSED"
 
 
+@pytest.mark.asyncio
+async def test_stored_but_unreadable_task_is_not_reported_as_missing(client: TestClient):
+    """Found live: a row whose saved plan will not parse was reported as "not found",
+    contradicting the listing endpoint that happily showed the very same task."""
+    await _seed("task_broken", TaskStatus.PAUSED.value, [{"status": "COMPLETED"}, {"status": "PENDING"}])
+
+    listed = client.get("/tasks").json()["tasks"]
+    assert any(t["task_id"] == "task_broken" for t in listed)
+
+    res = client.post("/tasks/task_broken/resume")
+
+    assert res.status_code != 404
+    assert "could not be read" in res.json()["error"]["message"]
+
+
 def test_unknown_task_returns_404(client: TestClient):
     assert client.get("/tasks/task_nope").status_code == 404
     assert client.post("/tasks/task_nope/resume").status_code == 404

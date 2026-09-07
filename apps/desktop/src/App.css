@@ -1397,3 +1397,92 @@ body, html, #root {
   height: 16px;
   cursor: pointer;
 }
+
+/* Proactive suggestions */
+.suggestions-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 1rem 0;
+}
+
+.suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background: #1e293b;
+}
+
+.suggestion-warning {
+  border-color: rgba(234, 179, 8, 0.45);
+  background: rgba(234, 179, 8, 0.08);
+}
+
+.suggestion-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.suggestion-title {
+  color: #f1f5f9;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.suggestion-detail {
+  color: #94a3b8;
+  font-size: 0.75rem;
+}
+
+.suggestion-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.suggestion-action-btn {
+  background: #1d4ed8;
+  border: none;
+  border-radius: 6px;
+  color: #f8fafc;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.suggestion-action-btn:hover {
+  background: #2563eb;
+}
+
+.suggestion-action-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.suggestion-dismiss-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0.1rem 0.35rem;
+  border-radius: 6px;
+}
+
+.suggestion-dismiss-btn:hover {
+  background: #334155;
+  color: #f1f5f9;
+}
+
+.suggestion-error {
+  color: #fca5a5;
+  font-size: 0.72rem;
+}
