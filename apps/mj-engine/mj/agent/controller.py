@@ -42,6 +42,18 @@ from mj.working_context import WorkingContextManager
 
 logger = logging.getLogger("mj.agent.controller")
 
+_LAUNCH_VERBS = ("open", "kholo", "khol do", "launch", "start karo", "chalu karo", "chala do")
+"""Words that actually ask for an application to be started."""
+
+
+def _first_entity(resolved_req: Any, default: str = "") -> str:
+    """First named entity the resolver extracted, or `default` when it found none."""
+    if resolved_req and getattr(resolved_req, "entities", None):
+        for entity in resolved_req.entities:
+            if entity.normalized_value:
+                return str(entity.normalized_value)
+    return default
+
 
 class AgentController:
     """Master controller connecting NLP, Context, Entities, Memory, Reasoning, Routing, and Execution."""
@@ -475,19 +487,13 @@ class AgentController:
             return "web.search", {"query": clean_query, "max_results": 5}
 
         # 1. System Open Application
-        if (
-            route.target_capability == TargetCapability.APPLICATION_CONTROL
-            or "open" in text.lower()
-            or "kholo" in text.lower()
-        ):
-            # Check resolved entities first
-            app_target = "Notepad"
-            if resolved_req and resolved_req.entities:
-                for ent in resolved_req.entities:
-                    if ent.normalized_value:
-                        app_target = str(ent.normalized_value)
-                        break
-            return "system.open_application", {"application": app_target}
+        # Naming an app is not asking to launch it. The router tags anything mentioning a
+        # known application as APPLICATION_CONTROL, so trusting that tag alone made
+        # "chrome process dhundo" and "chrome kitna ram use kar raha hai" both *launch*
+        # Chrome. The verb decides; the capability alone is only a last resort, applied at
+        # the end of this cascade once no more specific intent has matched.
+        if any(verb in text.lower() for verb in _LAUNCH_VERBS):
+            return "system.open_application", {"application": _first_entity(resolved_req, default="Notepad")}
 
         # 2. System Search Files & Folders
         if (
@@ -665,6 +671,11 @@ class AgentController:
             return "system.brightness_control", {"action": action, "value": value}
 
         # 6. System Process Monitor (Phase 2.9)
+        # A resource question about a named app ("chrome kitna ram use kar raha hai") is a
+        # process lookup, not a system-wide overview and certainly not a launch.
+        app_resource_question = route.target_capability == TargetCapability.APPLICATION_CONTROL and any(
+            word in text.lower() for word in ("ram", "memory", "cpu", "usage", "use kar raha")
+        )
         if (
             "process" in text.lower()
             or "processes" in text.lower()
@@ -672,8 +683,13 @@ class AgentController:
             or "heavy chal" in text.lower()
             or "kaun use kar raha" in text.lower()
             or "kaun kha raha" in text.lower()
+            or app_resource_question
         ):
             text_lower = text.lower()
+            if app_resource_question:
+                named_app = _first_entity(resolved_req, default="")
+                if named_app:
+                    return "system.process_monitor", {"action": "find", "query": named_app.lower()}
             if "cpu" in text_lower or "heavy" in text_lower:
                 return "system.process_monitor", {"action": "top_cpu", "limit": 10}
             if "ram" in text_lower or "memory" in text_lower:
@@ -760,6 +776,12 @@ class AgentController:
         # structured error instead of a wrong-but-successful-looking action.
         if route.target_capability == TargetCapability.FILESYSTEM:
             return "system.open_system_location", {"target": text}
+
+        # 11. Application capability with no more specific intent - "chrome", "notepad".
+        # Last in the cascade on purpose: naming an app only means "launch it" once every
+        # rule that could interpret the sentence differently has declined it.
+        if route.target_capability == TargetCapability.APPLICATION_CONTROL:
+            return "system.open_application", {"application": _first_entity(resolved_req, default="Notepad")}
 
         # No keyword or capability matched anything the registry can do. Returning a
         # made-up "system.open_application: Notepad" here used to silently perform an
