@@ -50,6 +50,16 @@ body, html, #root {
   gap: 0.5rem;
 }
 
+/* Without this the right-hand controls stack vertically and spill out of the 56px
+   header, where .app-content (position: relative) paints over them and eats the
+   clicks - the settings button was unreachable for exactly this reason. */
+.header-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
 .app-title {
   font-size: 1.25rem;
   font-weight: 700;
