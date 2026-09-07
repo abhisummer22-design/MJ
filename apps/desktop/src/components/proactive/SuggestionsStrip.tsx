@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../services/api";
+import { usePolling } from "../../hooks/usePolling";
 import type { Suggestion } from "../../types/api";
 
 const REFRESH_INTERVAL_MS = 60000;
@@ -27,9 +28,9 @@ export const SuggestionsStrip: React.FC = () => {
 
   useEffect(() => {
     refresh();
-    const id = setInterval(refresh, REFRESH_INTERVAL_MS);
-    return () => clearInterval(id);
   }, [refresh]);
+
+  usePolling(refresh, REFRESH_INTERVAL_MS);
 
   const handleResume = async (suggestion: Suggestion) => {
     if (!suggestion.action_target) return;

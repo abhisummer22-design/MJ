@@ -78,6 +78,22 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
         return response
 
 
+async def _release_idle_embedding_model(check_interval_seconds: float = 60.0) -> None:
+    """Drop the embedding model while nothing is using it.
+
+    It holds ~585MB loaded and reloads in under a second, so an assistant left open all
+    day should not keep paying for a feature that is not in use.
+    """
+    from mj.memory.embeddings import get_embedding_service
+
+    while True:
+        await asyncio.sleep(check_interval_seconds)
+        try:
+            await asyncio.to_thread(get_embedding_service().release_if_idle)
+        except Exception:
+            logger.warning("Idle embedding release failed", exc_info=True)
+
+
 async def _warmup_embedding_model() -> None:
     """Load the local semantic-memory embedding model in a background thread.
 
@@ -129,6 +145,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Skipped in tests: it downloads/loads an ONNX model, which pytest runs don't need.
     if settings.APP_ENV != "test":
         asyncio.create_task(_warmup_embedding_model())
+        asyncio.create_task(_release_idle_embedding_model())
 
     # Yield control to running application
     yield

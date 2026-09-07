@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../services/api";
+import { usePolling } from "../../hooks/usePolling";
 
 interface LogsPanelProps {
   open: boolean;
@@ -59,11 +60,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ open, onClose }) => {
     fetchLogs();
   }, [open, fetchLogs]);
 
-  useEffect(() => {
-    if (!open || !autoRefresh) return;
-    const id = setInterval(fetchLogs, REFRESH_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [open, autoRefresh, fetchLogs]);
+  usePolling(fetchLogs, REFRESH_INTERVAL_MS, open && autoRefresh);
 
   useEffect(() => {
     // Only follow new output when the user is already reading the newest lines -

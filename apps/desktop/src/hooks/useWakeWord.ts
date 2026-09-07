@@ -64,6 +64,9 @@ export function useWakeWord(onWake: () => void) {
     };
 
     void sync();
+    // Kept on a plain interval rather than the visibility-aware poller: the point of
+    // this check is to release the microphone when the user switches always-on
+    // listening off, and that has to happen whether or not the window is on screen.
     const timer = setInterval(() => void sync(), PREFERENCE_POLL_MS);
 
     return () => {
