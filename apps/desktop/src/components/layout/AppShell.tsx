@@ -12,6 +12,7 @@ interface AppShellProps {
   onOpenSettings: () => void;
   onOpenVoice: () => void;
   onOpenLogs: () => void;
+  onOpenMemory: () => void;
   wakeListening?: boolean;
   children: React.ReactNode;
   footer: React.ReactNode;
@@ -26,6 +27,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenSettings,
   onOpenVoice,
   onOpenLogs,
+  onOpenMemory,
   wakeListening = false,
   children,
   footer,
@@ -57,6 +59,15 @@ export const AppShell: React.FC<AppShellProps> = ({
             aria-label="Start voice conversation"
           >
             🎙
+          </button>
+          <button
+            type="button"
+            className="memory-open-btn"
+            onClick={onOpenMemory}
+            title="What MJ remembers"
+            aria-label="Open memories"
+          >
+            🧠
           </button>
           <button
             type="button"

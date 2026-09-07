@@ -18,6 +18,7 @@ import type {
   PreferencesResponse,
   UpdatePreferencesPayload,
   SuggestionsResponse,
+  MemoryListResponse,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -194,6 +195,22 @@ export class ApiClient {
     return this.request<AIKeysStatusResponse>("/settings/ai-keys", {
       method: "PUT",
       body: JSON.stringify(payload),
+    });
+  }
+
+  /**
+   * List what MJ remembers.
+   */
+  public async getMemories(status: string = "ACTIVE"): Promise<MemoryListResponse> {
+    return this.request<MemoryListResponse>(`/memories?status=${encodeURIComponent(status)}`);
+  }
+
+  /**
+   * Forget one memory. Soft by default; `permanent` deletes the record outright.
+   */
+  public async forgetMemory(memoryId: string, permanent = false): Promise<{ memory_id: string }> {
+    return this.request(`/memories/${encodeURIComponent(memoryId)}?permanent=${permanent}`, {
+      method: "DELETE",
     });
   }
 

@@ -109,6 +109,22 @@ export interface PreferencesResponse {
 
 export type UpdatePreferencesPayload = Partial<UserPreferences>;
 
+export interface MemoryItem {
+  memory_id: string;
+  category: string;
+  content: string;
+  importance: number;
+  source: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryListResponse {
+  memories: MemoryItem[];
+  total: number;
+}
+
 export interface SessionLogResponse {
   path: string;
   exists: boolean;
@@ -210,8 +226,13 @@ export interface WSAgentEventMessage {
     | "TOOL_RESULT"
     | "TOOL_FAILED"
     | "VERIFYING"
+    | "AGENT_STEP_STARTED"
+    | "AGENT_STEP_COMPLETED"
     | "AGENT_COMPLETED"
     | "AGENT_ABORTED"
+    | "AGENT_FAILED"
+    | "AGENT_CANCELLED"
+    | "AGENT_RESUMED"
     | "AGENT_WAITING_CONFIRMATION";
   agent_run_id?: string;
   task_id?: string;
@@ -219,6 +240,9 @@ export interface WSAgentEventMessage {
   tool_name?: string;
   summary?: string;
   reason?: string;
+  description?: string;
+  completed_steps?: number;
+  total_steps?: number;
   [key: string]: any;
 }
 

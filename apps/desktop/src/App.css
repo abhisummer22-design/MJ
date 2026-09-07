@@ -1512,3 +1512,223 @@ body, html, #root {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
+
+/* Task progress */
+.task-progress {
+  margin: 0.6rem 1rem 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: #1e293b;
+}
+
+.task-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.task-progress-phase {
+  color: #93c5fd;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.task-progress-count {
+  color: #94a3b8;
+  font-size: 0.72rem;
+}
+
+.task-progress-detail {
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  margin-top: 0.2rem;
+}
+
+.task-progress-tool {
+  color: #94a3b8;
+}
+
+.task-progress-bar {
+  margin-top: 0.45rem;
+  height: 4px;
+  border-radius: 999px;
+  background: #0f172a;
+  overflow: hidden;
+}
+
+.task-progress-fill {
+  height: 100%;
+  background: #3b82f6;
+  transition: width 0.25s ease;
+}
+
+/* Memory panel */
+.memory-open-btn {
+  background: transparent;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.8rem;
+  transition: all 0.15s;
+}
+
+.memory-open-btn:hover {
+  background: #1e293b;
+  color: #f1f5f9;
+}
+
+.memory-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 1.5rem;
+}
+
+.memory-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  max-width: 680px;
+  width: 100%;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: modal-slide 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.memory-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.25rem;
+  background: #0f172a;
+  border-bottom: 1px solid #334155;
+}
+
+.memory-title {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: #f8fafc;
+  margin: 0;
+}
+
+.memory-close-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0.15rem 0.4rem;
+  border-radius: 6px;
+}
+
+.memory-close-btn:hover {
+  background: #334155;
+  color: #f1f5f9;
+}
+
+.memory-body {
+  padding: 1rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  overflow-y: auto;
+}
+
+.memory-hint {
+  color: #94a3b8;
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+.memory-error {
+  padding: 0.5rem 0.75rem;
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.4);
+  border-radius: 6px;
+  color: #fca5a5;
+  font-size: 0.8rem;
+}
+
+.memory-empty {
+  color: #64748b;
+  font-size: 0.82rem;
+  text-align: center;
+  padding: 1.5rem 0;
+}
+
+.memory-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #334155;
+  border-radius: 8px;
+}
+
+.memory-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.memory-content {
+  color: #e2e8f0;
+  font-size: 0.83rem;
+}
+
+.memory-meta {
+  color: #64748b;
+  font-size: 0.72rem;
+}
+
+.memory-row-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.memory-forget-btn,
+.memory-delete-btn {
+  border: none;
+  border-radius: 6px;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.memory-forget-btn {
+  background: #334155;
+  color: #e2e8f0;
+}
+
+.memory-forget-btn:hover {
+  background: #475569;
+}
+
+.memory-delete-btn {
+  background: transparent;
+  border: 1px solid rgba(220, 38, 38, 0.5);
+  color: #fca5a5;
+}
+
+.memory-delete-btn:hover {
+  background: rgba(220, 38, 38, 0.15);
+}

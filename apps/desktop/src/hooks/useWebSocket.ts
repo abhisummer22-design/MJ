@@ -69,17 +69,28 @@ export function useWebSocket() {
         case "AGENT_STARTED":
         case "TOOL_STARTED":
         case "VERIFYING":
-          setActiveAgentTask({
-            taskId: message.task_id,
-            stepId: message.step_id,
-            toolName: message.tool_name,
+        case "AGENT_STEP_STARTED":
+        case "AGENT_STEP_COMPLETED":
+          // Step counts ride only on the step events, so this merges into what is
+          // already showing rather than replacing it - otherwise "step 2 of 3" would
+          // blank out on the TOOL_STARTED and VERIFYING events in between.
+          setActiveAgentTask((previous: Record<string, unknown> | null) => ({
+            ...(previous || {}),
+            taskId: message.task_id ?? previous?.taskId,
+            stepId: message.step_id ?? previous?.stepId,
+            toolName: message.tool_name ?? previous?.toolName,
             status: message.type,
-            summary: message.summary,
-          });
+            summary: message.summary ?? previous?.summary,
+            description: message.description ?? previous?.description,
+            completedSteps: message.completed_steps ?? previous?.completedSteps,
+            totalSteps: message.total_steps ?? previous?.totalSteps,
+          }));
           break;
 
         case "AGENT_COMPLETED":
         case "AGENT_ABORTED":
+        case "AGENT_FAILED":
+        case "AGENT_CANCELLED":
           setActiveAgentTask(null);
           break;
 

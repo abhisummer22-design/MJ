@@ -26,6 +26,9 @@ interface ChatState {
     toolName?: string;
     status?: string;
     summary?: string;
+    description?: string;
+    completedSteps?: number;
+    totalSteps?: number;
   } | null;
 
   // Actions
@@ -167,8 +170,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingConfirmations: (pendingConfirmations: ConfirmationItem[]) =>
     set({ pendingConfirmations }),
 
+  // Accepts an updater so callers can merge into the current task: progress arrives
+  // across several events and no single one carries every field.
   setActiveAgentTask: (activeAgentTask: any) =>
-    set({ activeAgentTask }),
+    set((state) => ({
+      activeAgentTask:
+        typeof activeAgentTask === "function" ? activeAgentTask(state.activeAgentTask) : activeAgentTask,
+    })),
 
   clearMessages: () =>
     set({

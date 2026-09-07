@@ -12,6 +12,8 @@ import { VoicePanel } from "./components/voice/VoicePanel";
 import { LogsPanel } from "./components/logviewer/LogsPanel";
 import { SuggestionsStrip } from "./components/proactive/SuggestionsStrip";
 import { useWakeWord } from "./hooks/useWakeWord";
+import { TaskProgress } from "./components/task/TaskProgress";
+import { MemoryPanel } from "./components/memory/MemoryPanel";
 import "./App.css";
 
 export function App() {
@@ -20,6 +22,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   // Hearing the wake word opens the voice panel; it never starts talking on its own.
   const { listening: wakeListening } = useWakeWord(() => setVoiceOpen(true));
 
@@ -78,6 +81,7 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenVoice={() => setVoiceOpen(true)}
         onOpenLogs={() => setLogsOpen(true)}
+        onOpenMemory={() => setMemoryOpen(true)}
         wakeListening={wakeListening}
         footer={
           <InputBar
@@ -96,12 +100,14 @@ export function App() {
         }
       >
         <SuggestionsStrip />
+        <TaskProgress />
         <ChatArea messages={messages} isLoading={isLoading && !isStreaming} />
       </AppShell>
       <ConfirmationModal confirmations={pendingConfirmations} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
       <LogsPanel open={logsOpen} onClose={() => setLogsOpen(false)} />
+      <MemoryPanel open={memoryOpen} onClose={() => setMemoryOpen(false)} />
     </>
   );
 }

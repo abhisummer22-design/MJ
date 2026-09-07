@@ -127,6 +127,12 @@ class AgentLoop:
                     "step_id": step.step_id,
                     "sequence": step.sequence,
                     "iteration": state.iteration,
+                    # Sent on start, not just on completion: the UI shows "step 2 of 3"
+                    # while the step is running, which is when the user is watching.
+                    "completed_steps": completed_step_count,
+                    "total_steps": total_steps,
+                    "description": step.description,
+                    "tool_name": step.tool_call.tool_name if step.tool_call else None,
                 },
             )
 
