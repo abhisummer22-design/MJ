@@ -17,6 +17,7 @@ from starlette.responses import Response
 
 from mj.api.routes.chat import router as chat_router
 from mj.api.routes.confirmations import router as confirmations_router
+from mj.api.routes.gmail import router as gmail_router
 from mj.api.routes.health import router as health_router
 from mj.api.routes.logs import router as logs_router
 from mj.api.routes.memories import router as memories_router
@@ -273,6 +274,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(preferences_router)
     app.include_router(proactive_router)
     app.include_router(memories_router)
+    app.include_router(gmail_router)
     app.include_router(ws_router)
     app.include_router(voice_ws_router)
     app.include_router(wake_ws_router)

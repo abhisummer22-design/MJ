@@ -19,9 +19,17 @@ import type {
   UpdatePreferencesPayload,
   SuggestionsResponse,
   MemoryListResponse,
+  GmailCredentialsStatus,
+  UpdateGmailCredentialsPayload,
+  GmailConnectionStatus,
+  GmailConnectResponse,
+  GmailDisconnectResponse,
 } from "../types/api";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
+
+/** Matches CALLBACK_TIMEOUT_SECONDS in mj/gmail/oauth.py, plus a little slack. */
+const GMAIL_CONNECT_TIMEOUT_MS = 310_000;
 
 export class ApiClient {
   private baseUrl: string;
@@ -46,10 +54,10 @@ export class ApiClient {
     return this.sessionToken;
   }
 
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  private async request<T>(path: string, options: RequestInit = {}, timeoutMsOverride?: number): Promise<T> {
     const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMsOverride ?? this.timeoutMs);
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -196,6 +204,55 @@ export class ApiClient {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+  }
+
+  /**
+   * Fetch whether Gmail's OAuth client credentials are stored (masked, never raw).
+   */
+  public async getGmailCredentialsStatus(): Promise<GmailCredentialsStatus> {
+    return this.request<GmailCredentialsStatus>("/settings/gmail");
+  }
+
+  /**
+   * Store the Google OAuth client ID and secret used to connect a Gmail account.
+   */
+  public async updateGmailCredentials(
+    payload: UpdateGmailCredentialsPayload,
+  ): Promise<GmailCredentialsStatus> {
+    return this.request<GmailCredentialsStatus>("/settings/gmail", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /**
+   * Whether a Gmail account is connected, and which one.
+   */
+  public async getGmailStatus(): Promise<GmailConnectionStatus> {
+    return this.request<GmailConnectionStatus>("/gmail/status");
+  }
+
+  /**
+   * Start the Google consent flow and wait for the user to finish it.
+   *
+   * Needs its own timeout: this request stays open while the user picks an account and
+   * reads the consent screen, which routinely takes longer than the client's normal 35s.
+   * The value matches the engine's own callback timeout, so the browser gives up at the
+   * same moment the server stops waiting rather than before it.
+   */
+  public async connectGmail(): Promise<GmailConnectResponse> {
+    return this.request<GmailConnectResponse>(
+      "/gmail/connect",
+      { method: "POST" },
+      GMAIL_CONNECT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Delete MJ's stored authorization for the connected account.
+   */
+  public async disconnectGmail(): Promise<GmailDisconnectResponse> {
+    return this.request<GmailDisconnectResponse>("/gmail/disconnect", { method: "POST" });
   }
 
   /**

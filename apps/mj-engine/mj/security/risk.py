@@ -538,6 +538,41 @@ DEFAULT_TOOL_POLICIES: Final[dict[str, ToolPolicy]] = {
         description="Send an email to external recipients",
         policy_id="gmail_send_policy",
     ),
+    # Gmail read paths (Phase 4). Listed explicitly rather than left to the unknown-tool
+    # default, which is HIGH risk - correct for a genuinely unknown tool, but it would put
+    # a confirmation prompt in front of "check my email".
+    "gmail.inbox": ToolPolicy(
+        tool_name="gmail.inbox",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.READ_ONLY,
+        confirmation_required=False,
+        description="Read recent messages from the connected Gmail inbox",
+        policy_id="gmail_inbox_policy",
+    ),
+    "gmail.search": ToolPolicy(
+        tool_name="gmail.search",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.READ_ONLY,
+        confirmation_required=False,
+        description="Search Gmail by sender, keyword, subject, or date",
+        policy_id="gmail_search_policy",
+    ),
+    "gmail.summarize": ToolPolicy(
+        tool_name="gmail.summarize",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.READ_ONLY,
+        confirmation_required=False,
+        description="Summarize Gmail messages",
+        policy_id="gmail_summarize_policy",
+    ),
+    "gmail.draft": ToolPolicy(
+        tool_name="gmail.draft",
+        risk_level=RiskLevel.MEDIUM,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=False,
+        description="Save an email draft in Gmail without sending it",
+        policy_id="gmail_draft_policy",
+    ),
     "system.reboot": ToolPolicy(
         tool_name="system.reboot",
         risk_level=RiskLevel.HIGH,

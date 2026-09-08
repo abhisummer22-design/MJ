@@ -1,6 +1,13 @@
 """Tool Registry managing available controlled tools."""
 
 from mj.tools.base import BaseTool
+from mj.tools.gmail.gmail_tools import (
+    GmailDraftTool,
+    GmailInboxTool,
+    GmailSearchTool,
+    GmailSendTool,
+    GmailSummarizeTool,
+)
 from mj.tools.system.brightness_control import (
     BrightnessControlTool,
     GetBrightnessTool,
@@ -149,6 +156,15 @@ def get_default_tool_registry() -> ToolRegistry:
         reg.register(BrowserCloseTabTool())
         # Phase 2.16 Browser Lifecycle Management
         reg.register(BrowserSessionTool())
+        # Gmail (Phase 4). Registered unconditionally: whether Gmail is actually usable
+        # depends on credentials and a connected account, and the tools report that
+        # themselves with an actionable message. A tool that disappears when unconfigured
+        # would instead have MJ claim it cannot read email at all.
+        reg.register(GmailInboxTool())
+        reg.register(GmailSearchTool())
+        reg.register(GmailSummarizeTool())
+        reg.register(GmailDraftTool())
+        reg.register(GmailSendTool())
         _default_registry = reg
     return _default_registry
 

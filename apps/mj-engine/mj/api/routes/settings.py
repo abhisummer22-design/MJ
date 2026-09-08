@@ -128,6 +128,77 @@ def _build_status(settings: Settings) -> AIKeysStatusResponse:
     )
 
 
+class GmailCredentialsStatus(BaseModel):
+    """Whether Gmail's OAuth client credentials are present. Never returns raw values."""
+
+    configured: bool = Field(..., description="Whether both a client ID and secret are set")
+    client_id_preview: str | None = Field(default=None, description="Masked tail of the client ID")
+    client_secret_configured: bool = Field(..., description="Whether a client secret is stored")
+
+
+class UpdateGmailCredentialsRequest(BaseModel):
+    """Set or clear the Google OAuth client credentials.
+
+    These identify MJ to Google; they are not the user's Google password, which MJ never
+    receives. An explicit empty string clears the value rather than being ignored.
+    """
+
+    client_id: str | None = None
+    client_secret: str | None = None
+
+
+def _build_gmail_status(settings: Settings) -> GmailCredentialsStatus:
+    client_id = (settings.GMAIL_CLIENT_ID or "").strip()
+    client_secret = (settings.GMAIL_CLIENT_SECRET or "").strip()
+    return GmailCredentialsStatus(
+        configured=bool(client_id and client_secret),
+        client_id_preview=_mask(client_id),
+        client_secret_configured=bool(client_secret),
+    )
+
+
+@router.get("/gmail", response_model=GmailCredentialsStatus)
+async def get_gmail_credentials_status(
+    settings: Annotated[Settings, Depends(get_current_settings)],
+) -> GmailCredentialsStatus:
+    """Report whether Gmail OAuth client credentials are configured."""
+    return _build_gmail_status(settings)
+
+
+@router.put("/gmail", response_model=GmailCredentialsStatus)
+async def update_gmail_credentials(
+    body: UpdateGmailCredentialsRequest,
+    settings: Annotated[Settings, Depends(get_current_settings)],
+) -> GmailCredentialsStatus:
+    """Store the Google OAuth client credentials used to connect a Gmail account.
+
+    Unlike the AI keys, these are not live-probed: an OAuth client ID cannot be validated
+    without running a full consent flow, and the connect step reports a wrong one clearly
+    enough ("invalid_client" straight from Google) that a fake check here would add
+    nothing but a false sense of verification.
+    """
+    provided = body.model_dump(exclude_unset=True)
+    env_updates: dict[str, str | None] = {}
+
+    for field, env_key in (("client_id", "GMAIL_CLIENT_ID"), ("client_secret", "GMAIL_CLIENT_SECRET")):
+        if field not in provided:
+            continue
+        raw = provided[field]
+        value = raw.strip() or None if isinstance(raw, str) else raw
+        setattr(settings, env_key, value)
+        env_updates[env_key] = value
+
+    if env_updates:
+        update_env_file(ENV_FILE_PATH.resolve(), env_updates)
+        # The capability the system prompt reads from is derived from these credentials,
+        # so refresh it now rather than leaving MJ describing the previous state.
+        from mj.tools.system.capabilities import get_default_capability_registry
+
+        get_default_capability_registry().refresh_email_availability()
+
+    return _build_gmail_status(settings)
+
+
 @router.get("/ai-keys", response_model=AIKeysStatusResponse)
 async def get_ai_keys_status(settings: Annotated[Settings, Depends(get_current_settings)]) -> AIKeysStatusResponse:
     """Report which AI providers have a key configured. Never returns a raw key."""

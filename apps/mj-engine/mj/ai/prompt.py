@@ -27,14 +27,16 @@ CAPABILITY_DISPLAY_NAMES: dict[str, str] = {
     "windows": "Windows window management (focus, minimize, maximize, and tile)",
     "web_search": "live web search and information retrieval",
     "browser": "browser automation and webpage reading",
-    "email": "email and Gmail integration",
+    "email": "Gmail (reading, searching, summarizing, drafting, and sending with confirmation)",
     "voice": "voice input and speech output",
 }
 
-ROADMAP_PLANNED_CAPABILITIES: tuple[str, ...] = (
-    "email and Gmail integration",
-    "voice input and speech output",
-)
+ROADMAP_PLANNED_CAPABILITIES: tuple[str, ...] = ("voice input and speech output",)
+"""Capabilities to report as planned regardless of the registry.
+
+Gmail used to be listed here unconditionally. It is not any more: the registry now
+reports it from its actual state (see `_email_capability`), and leaving it hardcoded here
+would have MJ claim email is "planned" in the same breath as using it."""
 
 
 def get_connected_capabilities(registry: CapabilityRegistry | None = None) -> tuple[str, ...]:
