@@ -13,6 +13,7 @@ interface AppShellProps {
   onOpenVoice: () => void;
   onOpenLogs: () => void;
   onOpenMemory: () => void;
+  onOpenDashboard: () => void;
   wakeListening?: boolean;
   children: React.ReactNode;
   footer: React.ReactNode;
@@ -28,6 +29,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenVoice,
   onOpenLogs,
   onOpenMemory,
+  onOpenDashboard,
   wakeListening = false,
   children,
   footer,
@@ -51,6 +53,15 @@ export const AppShell: React.FC<AppShellProps> = ({
               Listening
             </span>
           )}
+          <button
+            type="button"
+            className="dashboard-open-btn"
+            onClick={onOpenDashboard}
+            title="Activity dashboard"
+            aria-label="Open activity dashboard"
+          >
+            ◎
+          </button>
           <button
             type="button"
             className="voice-open-btn"

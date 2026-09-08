@@ -1,0 +1,435 @@
+/* Activity dashboard (particle sphere HUD).
+   Kept in its own file rather than App.css: it is a self-contained screen, and App.css is
+   already long enough that finding anything in it is a chore. */
+
+.dashboard-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 16, 0.92);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 1.25rem;
+}
+
+.dashboard-shell {
+  position: relative;
+  width: 100%;
+  max-width: 1100px;
+  height: min(88vh, 760px);
+  background: linear-gradient(160deg, #060b18 0%, #030711 55%, #05070f 100%);
+  border: 1px solid #1e3a5f;
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.08), 0 24px 80px rgba(0, 0, 0, 0.7);
+}
+
+/* Faint engineering grid: the backdrop that makes this read as an instrument panel
+   rather than just another modal. */
+.dashboard-grid-bg {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  pointer-events: none;
+}
+
+.dashboard-scanline {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(148, 197, 255, 0.035) 0px,
+    rgba(148, 197, 255, 0.035) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: screen;
+}
+
+.dashboard-header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85rem 1.15rem;
+  border-bottom: 1px solid #16324f;
+  background: rgba(4, 10, 22, 0.75);
+}
+
+.dashboard-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.dashboard-corner {
+  width: 10px;
+  height: 10px;
+  border-left: 2px solid #38bdf8;
+  border-top: 2px solid #38bdf8;
+}
+
+.dashboard-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #7dd3fc;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.dashboard-uptime {
+  font-size: 0.7rem;
+  letter-spacing: 0.16em;
+  color: #475569;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.dashboard-close-btn {
+  background: transparent;
+  border: 1px solid #1e3a5f;
+  color: #94a3b8;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.dashboard-close-btn:hover {
+  border-color: #38bdf8;
+  color: #e2e8f0;
+}
+
+.dashboard-body {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
+  min-height: 0;
+}
+
+.dashboard-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 0;
+  border-right: 1px solid #16324f;
+}
+
+.sphere-container {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.sphere-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: background 700ms ease;
+}
+
+.sphere-canvas {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Slowly counter-rotating arcs framing the sphere. Chrome, but it is what sells the
+   readout as live instrumentation. */
+.dashboard-ring {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.dashboard-ring-arc {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid transparent;
+}
+
+.dashboard-ring-arc-outer {
+  width: min(60%, 380px);
+  aspect-ratio: 1;
+  border-top-color: rgba(56, 189, 248, 0.35);
+  border-right-color: rgba(56, 189, 248, 0.12);
+  animation: dashboard-spin 18s linear infinite;
+}
+
+.dashboard-ring-arc-inner {
+  width: min(46%, 290px);
+  aspect-ratio: 1;
+  border-bottom-color: rgba(167, 139, 250, 0.3);
+  border-left-color: rgba(167, 139, 250, 0.1);
+  animation: dashboard-spin 12s linear infinite reverse;
+}
+
+@keyframes dashboard-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-ring-arc {
+    animation: none;
+  }
+}
+
+.dashboard-state {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.35rem 0.85rem;
+  border: 1px solid currentColor;
+  border-radius: 9999px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.72rem;
+  letter-spacing: 0.2em;
+  background: rgba(2, 6, 16, 0.6);
+}
+
+.dashboard-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 10px currentColor;
+}
+
+.dashboard-state-idle {
+  color: #60a5fa;
+}
+.dashboard-state-thinking {
+  color: #c084fc;
+}
+.dashboard-state-speaking {
+  color: #22d3ee;
+}
+.dashboard-state-offline {
+  color: #64748b;
+}
+
+.dashboard-state-caption {
+  position: relative;
+  z-index: 3;
+  margin: 0.5rem 0 1.4rem;
+  font-size: 0.76rem;
+  color: #94a3b8;
+  text-align: center;
+  padding: 0 1rem;
+}
+
+.dashboard-readouts {
+  position: relative;
+  z-index: 2;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  overflow-y: auto;
+  background: rgba(3, 8, 18, 0.6);
+}
+
+.dashboard-card {
+  border: 1px solid #16324f;
+  border-radius: 8px;
+  padding: 0.7rem 0.8rem;
+  background: rgba(6, 13, 26, 0.85);
+}
+
+.dashboard-card-error {
+  border-color: #7f1d1d;
+  background: rgba(69, 10, 10, 0.5);
+}
+
+.dashboard-card-title {
+  margin: 0 0 0.55rem;
+  font-size: 0.65rem;
+  letter-spacing: 0.2em;
+  color: #38bdf8;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-weight: 600;
+}
+
+.dashboard-metrics {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.dashboard-metric {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.dashboard-metric dt {
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.dashboard-value {
+  margin: 0;
+  font-size: 0.75rem;
+  color: #e2e8f0;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-value-idle {
+  color: #60a5fa;
+}
+.dashboard-value-thinking {
+  color: #c084fc;
+}
+.dashboard-value-speaking {
+  color: #22d3ee;
+}
+.dashboard-value-offline {
+  color: #94a3b8;
+}
+.dashboard-value-alert {
+  color: #fbbf24;
+}
+
+.dashboard-progress {
+  margin-top: 0.6rem;
+  height: 3px;
+  background: #0f2035;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.dashboard-progress-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+  transition: width 400ms ease;
+}
+
+.dashboard-history {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 42px;
+}
+
+.dashboard-history-bar {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 1px;
+}
+
+.dashboard-history-idle {
+  background: #2563eb;
+  height: 40%;
+}
+.dashboard-history-thinking {
+  background: #a855f7;
+  height: 100%;
+}
+.dashboard-history-speaking {
+  background: #22d3ee;
+  height: 75%;
+}
+.dashboard-history-offline {
+  background: #475569;
+  height: 18%;
+}
+
+.dashboard-history-empty {
+  font-size: 0.7rem;
+  color: #475569;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.dashboard-history-legend {
+  margin: 0.55rem 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: 0.62rem;
+  color: #64748b;
+}
+
+.dashboard-legend-item {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-left: 0.4rem;
+}
+
+.dashboard-legend-item:first-child {
+  margin-left: 0;
+}
+
+.dashboard-error-text {
+  margin: 0;
+  font-size: 0.72rem;
+  color: #fecaca;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-open-btn {
+  background: transparent;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.95rem;
+  transition: all 0.15s;
+}
+
+.dashboard-open-btn:hover {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+@media (max-width: 860px) {
+  .dashboard-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(260px, 1fr) auto;
+  }
+
+  .dashboard-stage {
+    border-right: none;
+    border-bottom: 1px solid #16324f;
+  }
+}
