@@ -13,11 +13,26 @@ The model is ~1.3MB and loads lazily, so importing this module costs nothing unt
 the user actually turns always-on listening on. Measured cost once listening: 1.76ms
 of CPU per 80ms of audio, about 2.2% of one core - cheap enough to leave running,
 which is what makes always-on viable at all.
+
+"hey_mj" is a custom model, trained (not pretrained) specifically for this project using
+openWakeWord's own training pipeline (8,000 synthetic TTS positive/adversarial examples,
+augmented with real reverb and ~2,000 hours of precomputed negative-audio features,
+trained for 50,000 steps on a local GPU via WSL2 - Windows is not a supported platform
+for the training tooling itself, only for running the resulting model). The training
+run's own held-out set: 0.904 accuracy, 0.813 recall, 0.177 false positives/hour. A
+separate manual check against 10 fresh TTS voices not used in training scored every
+genuine "hey mj" utterance at 0.54-0.98 (all correctly above the 0.5 threshold) and 9
+unrelated phrases (including "hey jarvis", "hey siri", "okay google" and "majesty") at
+0.0005-0.0007; the one exception, "hey MJ please", correctly scored 0.96 since it
+actually contains the phrase. Real, reliable detection - a smaller first attempt at
+1,000 samples/10,000 steps only caught 1 of 3 fresh utterances, which is why this one is
+sized the way it is.
 """
 
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -31,17 +46,24 @@ FRAME_SAMPLES = 1280
 
 DEFAULT_THRESHOLD = 0.5
 """Score above which a frame counts as the wake word. The measured gap between a real
-utterance (0.998) and unrelated speech (0.001) is wide enough that the exact value here
-is not delicate."""
+utterance and unrelated speech is wide enough - for both the pretrained models and
+"hey_mj" (see its own docstring note above) - that the exact value here is not delicate."""
 
 REFRACTORY_SECONDS = 3.0
 """Quiet period after a detection. The phrase spans many frames, so without this one
 "hey jarvis" would fire repeatedly as its own audio keeps scoring high."""
 
-AVAILABLE_WAKE_WORDS = ("hey_jarvis", "hey_mycroft", "alexa", "hey_rhasspy")
-"""Pretrained models shipped by openWakeWord. There is no pretrained "hey MJ" - making
-one is a training project of its own - so "hey jarvis" is the default as the closest
-fit for what MJ is."""
+_CUSTOM_MODELS_DIR = Path(__file__).parent / "models"
+_CUSTOM_MODELS = {"hey_mj": _CUSTOM_MODELS_DIR / "hey_mj.onnx"}
+"""Wake words with no openWakeWord pretrained model, trained for this project instead.
+Bundled as a file next to this module rather than resolved by name like the pretrained
+ones below, since openWakeWord has never heard of "hey mj"."""
+
+AVAILABLE_WAKE_WORDS = ("hey_jarvis", "hey_mycroft", "alexa", "hey_rhasspy", "hey_mj")
+"""Everything MJ can listen for: openWakeWord's pretrained models, plus "hey_mj" (see
+_CUSTOM_MODELS above and its docstring note for how it was trained and measured).
+"hey jarvis" stays the default, as the option that ships with MJ rather than one this
+project trained itself."""
 
 
 class WakeWordDetector:
@@ -63,7 +85,10 @@ class WakeWordDetector:
         if self._model is None:
             from openwakeword.model import Model
 
-            self._model = Model(wakeword_models=[self.wake_word], inference_framework="onnx")
+            # Pretrained words resolve by bare name inside openWakeWord itself; a custom
+            # one (see _CUSTOM_MODELS) has to be pointed at its bundled .onnx file directly.
+            model_ref = str(_CUSTOM_MODELS[self.wake_word]) if self.wake_word in _CUSTOM_MODELS else self.wake_word
+            self._model = Model(wakeword_models=[model_ref], inference_framework="onnx")
         return self._model
 
     def reset(self) -> None:

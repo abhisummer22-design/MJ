@@ -37,15 +37,16 @@ class VoiceName(str, Enum):
 
 
 class WakeWord(str, Enum):
-    """Pretrained wake phrases openWakeWord ships with.
-
-    There is no pretrained "hey MJ" - producing one is a model-training project of its
-    own - so "hey jarvis" is the default as the closest fit for what MJ is.
+    """Wake phrases MJ can listen for: openWakeWord's pretrained models, plus "hey_mj",
+    a custom model trained specifically for this project (see mj.voice.wake_word for how
+    it was trained and its measured accuracy). "hey jarvis" stays the default, as the
+    option that ships with MJ rather than one this project trained itself.
     """
 
     HEY_JARVIS = "hey_jarvis"
     HEY_MYCROFT = "hey_mycroft"
     ALEXA = "alexa"
+    HEY_MJ = "hey_mj"
     HEY_RHASSPY = "hey_rhasspy"
 
 

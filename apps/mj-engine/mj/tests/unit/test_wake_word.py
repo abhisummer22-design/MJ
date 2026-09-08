@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from mj.core.config import Settings
 from mj.main import create_app
 from mj.preferences import invalidate_cache
-from mj.voice.wake_word import FRAME_SAMPLES, REFRACTORY_SECONDS, WakeWordDetector
+from mj.voice.wake_word import _CUSTOM_MODELS, AVAILABLE_WAKE_WORDS, FRAME_SAMPLES, REFRACTORY_SECONDS, WakeWordDetector
 
 
 class _FakeModel:
@@ -124,6 +124,51 @@ def test_inference_failure_is_swallowed_rather_than_killing_the_listener():
     detector = WakeWordDetector(model=_BrokenModel())
 
     assert detector.process(_pcm(1)) is None
+
+
+def test_hey_mj_resolves_to_its_bundled_onnx_file(monkeypatch: pytest.MonkeyPatch):
+    """"hey_mj" has no openWakeWord pretrained model to resolve by name - unlike
+    "hey_jarvis" and friends, it has to be pointed at the .onnx file bundled with this
+    project (see _CUSTOM_MODELS)."""
+    captured: dict[str, list[str]] = {}
+
+    class _StubModel:
+        def __init__(self, wakeword_models: list[str], **kwargs: object) -> None:
+            captured["wakeword_models"] = wakeword_models
+
+    monkeypatch.setattr("openwakeword.model.Model", _StubModel)
+    detector = WakeWordDetector(wake_word="hey_mj")
+
+    detector._get_model()
+
+    assert captured["wakeword_models"] == [str(_CUSTOM_MODELS["hey_mj"])]
+
+
+def test_a_pretrained_wake_word_still_resolves_by_bare_name(monkeypatch: pytest.MonkeyPatch):
+    """The custom-model resolution in _get_model must not change behaviour for the
+    openWakeWord-provided models, which it looks up by name internally."""
+    captured: dict[str, list[str]] = {}
+
+    class _StubModel:
+        def __init__(self, wakeword_models: list[str], **kwargs: object) -> None:
+            captured["wakeword_models"] = wakeword_models
+
+    monkeypatch.setattr("openwakeword.model.Model", _StubModel)
+    detector = WakeWordDetector(wake_word="hey_jarvis")
+
+    detector._get_model()
+
+    assert captured["wakeword_models"] == ["hey_jarvis"]
+
+
+def test_the_bundled_hey_mj_model_file_actually_exists():
+    """A missing file here would only surface once a real detector tried to load it -
+    fail fast instead."""
+    assert _CUSTOM_MODELS["hey_mj"].is_file()
+
+
+def test_hey_mj_is_offered_as_an_available_wake_word():
+    assert "hey_mj" in AVAILABLE_WAKE_WORDS
 
 
 # ==========================================
