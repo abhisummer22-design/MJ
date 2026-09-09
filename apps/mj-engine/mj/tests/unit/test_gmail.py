@@ -430,6 +430,7 @@ def test_the_stored_token_file_is_not_world_readable(tmp_path: Path):
 # ==========================================
 
 
+@pytest.mark.asyncio
 async def test_reading_without_credentials_says_what_to_set_up(tmp_path: Path):
     service = GmailService(
         settings=Settings(APP_ENV="test", DATABASE_URL="sqlite+aiosqlite:///:memory:"),
@@ -441,6 +442,7 @@ async def test_reading_without_credentials_says_what_to_set_up(tmp_path: Path):
         await service.list_inbox()
 
 
+@pytest.mark.asyncio
 async def test_reading_without_a_connected_account_says_to_connect_one(tmp_path: Path):
     service = GmailService(
         settings=Settings(
@@ -503,6 +505,7 @@ def test_disconnect_removes_the_authorization(tmp_path: Path):
 # ==========================================
 
 
+@pytest.mark.asyncio
 async def test_inbox_returns_parsed_messages(tmp_path: Path):
     provider = _FakeProvider([_raw_message(message_id="m1"), _raw_message(message_id="m2")])
     service = _connected_service(tmp_path, provider)
@@ -514,6 +517,7 @@ async def test_inbox_returns_parsed_messages(tmp_path: Path):
     assert result.account_email == "me@example.com"
 
 
+@pytest.mark.asyncio
 async def test_inbox_filters_reach_gmail_as_query_operators(tmp_path: Path):
     provider = _FakeProvider([_raw_message()])
     service = _connected_service(tmp_path, provider)
@@ -523,6 +527,7 @@ async def test_inbox_filters_reach_gmail_as_query_operators(tmp_path: Path):
     assert provider.queries == ["in:inbox is:unread"]
 
 
+@pytest.mark.asyncio
 async def test_search_by_sender_builds_the_right_query(tmp_path: Path):
     provider = _FakeProvider([_raw_message()])
     service = _connected_service(tmp_path, provider)
@@ -532,6 +537,7 @@ async def test_search_by_sender_builds_the_right_query(tmp_path: Path):
     assert provider.queries == ["from:billing@example.com invoice"]
 
 
+@pytest.mark.asyncio
 async def test_an_empty_mailbox_is_a_result_not_an_error(tmp_path: Path):
     service = _connected_service(tmp_path, _FakeProvider([]))
 
@@ -546,6 +552,7 @@ async def test_an_empty_mailbox_is_a_result_not_an_error(tmp_path: Path):
 # ==========================================
 
 
+@pytest.mark.asyncio
 async def test_summaries_fall_back_to_the_snippet_without_a_model(tmp_path: Path):
     """With no AI provider reachable, a snippet is a worse summary but still a true one -
     better than failing 'summarize my mail' outright."""
@@ -558,6 +565,7 @@ async def test_summaries_fall_back_to_the_snippet_without_a_model(tmp_path: Path
     assert "meeting" in result.summaries[0]["summary"].lower()
 
 
+@pytest.mark.asyncio
 async def test_summaries_use_the_model_when_one_is_available(tmp_path: Path):
     class _FakeResponse:
         content = "The sender moved the meeting to Friday."
@@ -580,6 +588,7 @@ async def test_summaries_use_the_model_when_one_is_available(tmp_path: Path):
 # ==========================================
 
 
+@pytest.mark.asyncio
 async def test_creating_a_draft_returns_an_id_to_send_later(tmp_path: Path):
     service = _connected_service(tmp_path)
 
@@ -589,6 +598,7 @@ async def test_creating_a_draft_returns_an_id_to_send_later(tmp_path: Path):
     assert draft.to == ["a@example.com"]
 
 
+@pytest.mark.asyncio
 async def test_a_draft_to_a_malformed_address_is_refused_before_anything_is_created(tmp_path: Path):
     provider = _FakeProvider()
     service = _connected_service(tmp_path, provider)
@@ -599,6 +609,7 @@ async def test_a_draft_to_a_malformed_address_is_refused_before_anything_is_crea
     assert provider.drafts == []
 
 
+@pytest.mark.asyncio
 async def test_a_reply_draft_keeps_the_original_thread(tmp_path: Path):
     provider = _FakeProvider([_raw_message(message_id="m1")])
     service = _connected_service(tmp_path, provider)
@@ -614,6 +625,7 @@ async def test_a_reply_draft_keeps_the_original_thread(tmp_path: Path):
     assert draft.subject == "Re: Invoice for March"
 
 
+@pytest.mark.asyncio
 async def test_replying_to_a_re_subject_does_not_stack_another_re(tmp_path: Path):
     provider = _FakeProvider([_raw_message(message_id="m1", subject="Re: Invoice")])
     service = _connected_service(tmp_path, provider)
@@ -623,6 +635,7 @@ async def test_replying_to_a_re_subject_does_not_stack_another_re(tmp_path: Path
     assert draft.subject == "Re: Invoice"
 
 
+@pytest.mark.asyncio
 async def test_sending_a_draft_sends_that_exact_draft(tmp_path: Path):
     """The agent drafts, the user approves what they were shown, and the send must be
     that draft rather than a regenerated near-copy of it."""
@@ -636,6 +649,7 @@ async def test_sending_a_draft_sends_that_exact_draft(tmp_path: Path):
     assert result.to == ["someone@example.com"]
 
 
+@pytest.mark.asyncio
 async def test_a_send_is_verified_against_gmails_response(tmp_path: Path):
     service = _connected_service(tmp_path)
 
@@ -645,6 +659,7 @@ async def test_a_send_is_verified_against_gmails_response(tmp_path: Path):
     assert "SENT" in result.verification_detail
 
 
+@pytest.mark.asyncio
 async def test_a_send_gmail_will_not_confirm_is_reported_as_unverified(tmp_path: Path):
     """HTTP 200 is not proof the message exists in SENT, and 'sent successfully' is
     exactly the claim the user has to be able to trust."""
@@ -657,6 +672,7 @@ async def test_a_send_gmail_will_not_confirm_is_reported_as_unverified(tmp_path:
     assert result.verified is False
 
 
+@pytest.mark.asyncio
 async def test_sending_to_a_malformed_address_never_reaches_gmail(tmp_path: Path):
     provider = _FakeProvider()
     service = _connected_service(tmp_path, provider)
@@ -731,6 +747,7 @@ def test_sending_is_classified_as_external_communication():
     assert policy.risk_level.value == "HIGH"
 
 
+@pytest.mark.asyncio
 async def test_a_dry_run_send_produces_nothing(tmp_path: Path):
     """A dry run must not leave a real artifact behind - not even a draft."""
     from mj.execution.models import ExecutionContext
