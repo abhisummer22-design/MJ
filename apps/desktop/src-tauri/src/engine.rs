@@ -106,10 +106,32 @@ impl EngineManager {
     pub fn start_engine(&self, app: &AppHandle) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|e| e.to_string())?;
 
-        // If port 8765 is already healthy and responsive (e.g. dev server running), mark ready
+        // An engine is already up (started from a terminal, or left behind by a previous
+        // run). Adopt its token instead of the one generated here: this process only owns
+        // the token for an engine *it* spawns, and using the wrong one made every
+        // authenticated request fail with "Invalid authentication token" while /health
+        // still answered - so the app reported "Engine Offline" and there was no way to
+        // recover from the UI. The engine writes the file for exactly this handoff.
         if probe_engine_health(state.port, Duration::from_millis(500)) {
-            state.is_ready = true;
-            return Ok(());
+            match find_working_engine_token(state.port) {
+                Some(token) => {
+                    state.token = token;
+                    state.is_ready = true;
+                    return Ok(());
+                }
+                None => {
+                    // Adopting is impossible without the file, and the running engine will
+                    // reject everything this app sends. Say which of the two it is rather
+                    // than leaving a generic auth error on screen.
+                    state.is_ready = false;
+                    return Err(format!(
+                        "An MJ Engine is already running on port {} but this app cannot \
+                         authenticate against it - its session token was not found or is no \
+                         longer valid. Stop that engine and restart MJ.",
+                        state.port
+                    ));
+                }
+            }
         }
 
         if let Some((executable, args)) = self.find_engine_target(app) {
@@ -176,6 +198,65 @@ impl EngineManager {
 }
 
 /// Probes HTTP GET /health on 127.0.0.1:port until ready or timeout.
+/// Finds a session token that the engine already running on `port` actually accepts.
+///
+/// Two locations are searched, because the engine resolves `SESSION_TOKEN_PATH` against
+/// its own working directory: the workspace root when this app launched it, and the
+/// engine package directory when someone ran `python -m mj.main` from there by hand.
+///
+/// Every candidate is tried against the engine rather than trusting the first file found.
+/// Measured on a real machine: the workspace-root file was a day-old token from a previous
+/// app run and returned 401, while the engine-package file was the live one and returned
+/// 200 - so stopping at the first readable file would have adopted the dead token and
+/// declared the running engine unreachable.
+fn find_working_engine_token(port: u16) -> Option<String> {
+    let root = find_workspace_root()?;
+    let candidates = [
+        root.join("data").join(".session_token"),
+        root.join("apps")
+            .join("mj-engine")
+            .join("data")
+            .join(".session_token"),
+    ];
+
+    for path in candidates {
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            let token = contents.trim();
+            if !token.is_empty() && probe_engine_auth(port, token) {
+                return Some(token.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Checks that `token` is actually accepted by the engine on `port`.
+///
+/// A token file can outlive the engine that wrote it, so finding one proves nothing on
+/// its own. `/status` requires authentication, which makes it the cheapest way to ask the
+/// running engine directly rather than assuming.
+pub fn probe_engine_auth(port: u16, token: &str) -> bool {
+    if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+
+        let req = format!(
+            "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-MJ-Token: {}\r\nConnection: close\r\n\r\n",
+            port, token
+        );
+
+        if stream.write_all(req.as_bytes()).is_ok() {
+            let mut buffer = [0u8; 512];
+            if let Ok(bytes_read) = stream.read(&mut buffer) {
+                let response = String::from_utf8_lossy(&buffer[..bytes_read]);
+                return response.contains("200 OK");
+            }
+        }
+    }
+    false
+}
+
 pub fn probe_engine_health(port: u16, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
@@ -201,4 +282,81 @@ pub fn probe_engine_health(port: u16, timeout: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(150));
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// A stand-in engine that accepts exactly one token, so the adoption path can be
+    /// tested without running the real Python engine.
+    fn spawn_stub_engine(valid_token: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub engine");
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 1024];
+                let Ok(read) = stream.read(&mut buffer) else {
+                    continue;
+                };
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+
+                let response = if request.starts_with("GET /health") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}"
+                } else if request.contains(&format!("X-MJ-Token: {}", valid_token)) {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}"
+                };
+
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        // Give the listener a moment to start accepting.
+        thread::sleep(Duration::from_millis(50));
+        port
+    }
+
+    #[test]
+    fn auth_probe_accepts_the_token_the_engine_knows() {
+        let port = spawn_stub_engine("good-token");
+
+        assert!(probe_engine_auth(port, "good-token"));
+    }
+
+    #[test]
+    fn auth_probe_rejects_a_token_the_engine_does_not_know() {
+        // This is the case that made the app unusable: /health answered fine while every
+        // authenticated call came back 401, so the UI showed "Engine Offline" with no way
+        // to recover. The probe has to tell those two apart.
+        let port = spawn_stub_engine("good-token");
+
+        assert!(!probe_engine_auth(port, "stale-token"));
+    }
+
+    #[test]
+    fn auth_probe_reports_failure_when_nothing_is_listening() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        assert!(!probe_engine_auth(port, "any-token"));
+    }
+
+    #[test]
+    fn health_probe_sees_a_running_engine() {
+        let port = spawn_stub_engine("good-token");
+
+        assert!(probe_engine_health(port, Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn a_generated_token_is_not_predictable_across_calls() {
+        assert_ne!(generate_session_token(), generate_session_token());
+    }
 }
