@@ -37,6 +37,24 @@ export function App() {
 
   const hasLoadedHistory = useRef(false);
 
+  // A second way into the dashboard, independent of the header button.
+  //
+  // Added while chasing a report where the button appeared to do nothing in the Tauri
+  // webview while working everywhere it could be tested. Two independent triggers make
+  // that distinguishable - if the shortcut opens it and the button does not, the fault is
+  // the button, not the panel - and a keyboard shortcut for a status screen earns its
+  // place regardless of how that turns out.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "d") {
+        event.preventDefault();
+        setDashboardOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   useEffect(() => {
     if (connectionStatus === "CONNECTED" && !hasLoadedHistory.current) {
       hasLoadedHistory.current = true;
