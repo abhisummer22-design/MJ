@@ -14,6 +14,8 @@ import { SuggestionsStrip } from "./components/proactive/SuggestionsStrip";
 import { useWakeWord } from "./hooks/useWakeWord";
 import { TaskProgress } from "./components/task/TaskProgress";
 import { MemoryPanel } from "./components/memory/MemoryPanel";
+import { DashboardPanel } from "./components/dashboard/DashboardPanel";
+import { PanelErrorBoundary } from "./components/common/PanelErrorBoundary";
 import "./App.css";
 
 export function App() {
@@ -23,6 +25,10 @@ export function App() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  // The dashboard is the screen MJ opens on: it is the one view that says what the
+  // assistant is doing right now, and having to find a button for that made it something
+  // people never saw. Closing it drops straight into the chat underneath.
+  const [dashboardOpen, setDashboardOpen] = useState(true);
   // Hearing the wake word opens the voice panel; it never starts talking on its own.
   const { listening: wakeListening } = useWakeWord(() => setVoiceOpen(true));
 
@@ -33,6 +39,24 @@ export function App() {
   const setError = useChatStore((s) => s.setError);
 
   const hasLoadedHistory = useRef(false);
+
+  // A second way into the dashboard, independent of the header button.
+  //
+  // Added while chasing a report where the button appeared to do nothing in the Tauri
+  // webview while working everywhere it could be tested. Two independent triggers make
+  // that distinguishable - if the shortcut opens it and the button does not, the fault is
+  // the button, not the panel - and a keyboard shortcut for a status screen earns its
+  // place regardless of how that turns out.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "d") {
+        event.preventDefault();
+        setDashboardOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (connectionStatus === "CONNECTED" && !hasLoadedHistory.current) {
@@ -82,6 +106,7 @@ export function App() {
         onOpenVoice={() => setVoiceOpen(true)}
         onOpenLogs={() => setLogsOpen(true)}
         onOpenMemory={() => setMemoryOpen(true)}
+        onOpenDashboard={() => setDashboardOpen(true)}
         wakeListening={wakeListening}
         footer={
           <InputBar
@@ -108,6 +133,11 @@ export function App() {
       <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
       <LogsPanel open={logsOpen} onClose={() => setLogsOpen(false)} />
       <MemoryPanel open={memoryOpen} onClose={() => setMemoryOpen(false)} />
+      {/* A panel that throws while opening would otherwise render nothing at all, which
+          looks exactly like a button that does not work. */}
+      <PanelErrorBoundary label="The activity dashboard could not open">
+        <DashboardPanel open={dashboardOpen} onClose={() => setDashboardOpen(false)} />
+      </PanelErrorBoundary>
     </>
   );
 }
