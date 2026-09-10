@@ -1,6 +1,6 @@
 # MJ — Handover
 
-**As of:** commit `75bf584` on `main` and `demo` (identical), CI green on both jobs.
+**As of:** the commit this file ships in, on `main` and `demo` (kept identical).
 
 This is the state-of-the-project document. It is written for whoever picks MJ up next —
 including a future session with no memory of this one — and it is deliberately blunt about
@@ -14,7 +14,7 @@ A voice-first personal assistant for Windows 10/11. Monorepo:
 
 | Path | What it is | Stack |
 | --- | --- | --- |
-| `apps/mj-engine` | The engine: reasoning, tools, memory, voice, Gmail | Python 3.12, FastAPI, `uv` |
+| `apps/mj-engine` | The engine: reasoning, tools, memory, voice | Python 3.12, FastAPI, `uv` |
 | `apps/desktop` | The desktop app | Tauri 2 (Rust) + React 19 + Vite, `pnpm` |
 | `docs/` | Roadmap, specs, setup guides | — |
 
@@ -23,10 +23,9 @@ Python process, hands it a session token, and probes it for readiness.
 
 ---
 
-## 2. Roadmap status — all phases complete
+## 2. Roadmap status
 
-Per `docs/MJ_Development_Roadmap_v2.md`, Phase 0 through Phase 6 was the whole plan. All of
-it is implemented.
+Per `docs/MJ_Development_Roadmap_v2.md`, Phase 0 through Phase 6 was the whole plan.
 
 | Phase | Scope | State |
 | --- | --- | --- |
@@ -34,12 +33,20 @@ it is implemented.
 | 1 | Reasoning, memory, task engine | Done |
 | 2 | Windows system control | Done |
 | 3 | Web search + browser | Done |
-| 4 | Gmail | Done — see the caveat in §5 |
+| 4 | Gmail | **Not implemented.** Built once, then removed at the user's request - see §4.1. |
 | 5 | Voice | Done |
 | 6 | Advanced personal AI (6.1–6.10) | Done |
 
 Work done past the roadmap: a custom `hey_mj` wake word (trained locally), and an activity
-dashboard built on a particle sphere.
+dashboard built on a particle sphere - now the screen MJ opens on.
+
+The routing layer still carries `RouteType.GMAIL_ACTION` / `DecisionType.GMAIL_TOOL` and a
+`gmail.send` risk policy entry. Those predate any Gmail implementation - they were laid
+down with the original agentic architecture (`aa45e64`), before this project's session
+history even starts - and are harmless scaffolding with no tool behind them: a message that
+routes there today falls through the same way any other unconnected capability does. Leave
+them alone unless Gmail is being built again; ripping them out is a different, larger, and
+currently unmotivated change.
 
 **There is no "next phase" defined.** Anything further is new scope.
 
@@ -52,12 +59,12 @@ Run all three before believing anything works:
 ```bash
 cd apps/mj-engine && uv run pytest -q
 ```
-→ 1236 passed, 8 skipped
+→ 1152 passed, 8 skipped
 
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
 ```
-→ 143 passed, typecheck clean, build clean
+→ 145 passed, typecheck clean, build clean
 
 ```bash
 cd apps/desktop/src-tauri && cargo test
@@ -74,9 +81,9 @@ from its *arguments*, so:
   the **repo root** → that config is never read → strict mode → every unmarked coroutine
   test errors out.
 
-**Write async tests with an explicit `@pytest.mark.asyncio`.** The suite already does this
-536 times; a batch of Gmail tests missed it and broke CI while passing locally. To check
-before pushing, run exactly what CI runs, from the repo root.
+**Write async tests with an explicit `@pytest.mark.asyncio`.** The suite does this over 500
+times; a batch of tests missed it once and broke CI while passing locally. To check before
+pushing, run exactly what CI runs, from the repo root.
 
 `mj/tests/manual/` drives real hardware (display brightness). Those tests are flaky inside
 a full local run and pass in isolation; CI skips them (Windows-only guards on Linux).
@@ -85,46 +92,33 @@ a full local run and pass in isolation; CI skips them (Windows-only guards on Li
 
 ## 4. Known open issues
 
-### 4.1 The dashboard does not open in the user's Tauri window — UNRESOLVED
+### 4.1 The dashboard button looked broken - root cause found, worth remembering
 
-Clicking the **◎** header button does nothing in the user's running app. Everything that
-could be checked from outside that window checks out:
+A report came in that the header's dashboard button did nothing in the user's Tauri
+window, with no console error, while the same page worked from every angle it could be
+tested from outside that window (a browser against their own dev server, a production
+build, direct inspection of the served bundle). Rather than keep guessing, a second,
+independent trigger (Ctrl+Shift+D) was added specifically to localize the fault.
 
-- The same page served by *their own* dev server (`localhost:1420`) opens the dashboard
-  correctly in a Chromium browser, with no console errors.
-- A production build (`dist/`) served statically opens it correctly.
-- Their dev server serves `ParticleSphere.tsx`, `DashboardPanel.tsx` and the pre-bundled
-  `three` — all HTTP 200, so it is not a stale module graph on the server side.
-- The ◎ button is present in their header, so their bundle *is* current.
+The shortcut worked immediately. That meant the panel, the lazy-loaded `three` chunk, and
+WebGL were all fine - the header button was the only thing not working for that user. The
+button was correctly wired and hit-testable at their exact window size, but it sat directly
+beside the refresh button as a nearly identical small circular glyph (`◎` next to `↻`).
+Clicking the wrong one produces exactly this symptom: no visible effect, no error.
 
-Leading theory, not yet confirmed: their app has been open across all the edits, and HMR
-applied the `AppShell` change (adding the button) without fully applying the `App.tsx`
-change (which adds the `dashboardOpen` state and passes `onOpenDashboard`). A button whose
-`onClick` prop is `undefined` does nothing and logs nothing — which matches the symptom
-exactly. A full reload (Ctrl+R) or app restart would clear it.
+Fixed by making the dashboard the default view (MJ now opens on it; closing it reveals the
+chat) and changing its glyph to `▦`, clearly distinct from `↻`. A test asserts the two
+glyphs differ so this cannot silently regress. Ctrl+Shift+D still works as a second path in.
 
-**Next step:** get the WebView2 console (F12 in a dev build) from the failing window. Every
-other angle has been exhausted from outside it.
+The lesson, not just the fix: when two controls are adjacent, similarly shaped, and one is
+reported as "doing nothing," suspect the wrong one is being pressed before suspecting the
+code. A second, independent way to trigger the same action is often the fastest way to find
+out which half of that is true.
 
-### 4.2 Gmail needs a Google Cloud OAuth client — user action, not a bug
-
-Phase 4 is complete in code but cannot connect until the user creates an OAuth client
-(type: Desktop app) in the Google Cloud console and pastes the ID/secret into
-Settings → Gmail. Nothing in MJ can do this on their behalf. Steps: `docs/gmail-setup.md`.
-
-Until then MJ correctly reports email as an unavailable capability rather than pretending.
-
-### 4.3 `docs/SESSION_SHEET.md` is stale
+### 4.2 `docs/SESSION_SHEET.md` is stale
 
 It claims 501 backend / 47 frontend tests and was last touched 2026-08-29. The real numbers
 are in §3. Either update it or delete it; leaving it is actively misleading.
-
-### 4.4 Gmail token storage is not encrypted at rest
-
-`data/.gmail_token.json` holds a refresh token, written with `chmod 0o600`. That is a real
-boundary on Linux/macOS; on Windows `chmod` only toggles the read-only flag, so what
-protects it is the Windows user account. Real at-rest protection needs the OS keystore
-(DPAPI). This is documented honestly in `mj/gmail/token_store.py` rather than papered over.
 
 ---
 
@@ -134,22 +128,22 @@ protects it is the Windows user account. Real at-rest protection needs the OS ke
 
 If any MJ engine is listening on 8765 that the desktop app did not spawn, the app used to
 break completely: `/health` answers 200, so Tauri skipped spawning its own, but it kept
-using a token that engine had never heard of — every authenticated call 401'd and the UI
+using a token that engine had never heard of - every authenticated call 401'd and the UI
 said "Engine Offline" with no way to recover.
 
-Fixed in `75bf584`: Tauri now adopts the running engine's own token from
-`SESSION_TOKEN_PATH`, checking **both** likely locations and validating each against the
-live engine before trusting it. On the machine this was diagnosed on, the workspace-root
-token file was a day old and 401'd while the one under `apps/mj-engine/data/` was live.
+Fixed: Tauri now adopts the running engine's own token from `SESSION_TOKEN_PATH`, checking
+**both** likely locations and validating each against the live engine before trusting it.
+On the machine this was diagnosed on, the workspace-root token file was a day old and
+401'd while the one under `apps/mj-engine/data/` was live.
 
 Still: if you start an engine by hand for testing, kill it when you are done. Killing by
-`CommandLine` filter is unreliable on Windows — some processes return no command line, so
+`CommandLine` filter is unreliable on Windows - some processes return no command line, so
 they survive the filter. Check `netstat -ano | grep 8765` and kill by PID.
 
 ### 5.2 Wake word
 
 Four pretrained phrases plus `hey_mj`, which was trained for this project (8,000 synthetic
-samples, 50,000 steps, on a GPU via WSL2 — the training tooling is Linux-only; only the
+samples, 50,000 steps, on a GPU via WSL2 - the training tooling is Linux-only; only the
 resulting `.onnx` runs on Windows). Measured: 10/10 detection on fresh voices, 0 false
 positives. The model is committed at `apps/mj-engine/mj/voice/models/hey_mj.onnx`.
 
@@ -158,19 +152,16 @@ Always-on listening is **off by default** and must be enabled in Settings.
 ### 5.3 The dashboard is deliberately expensive-when-open and free-when-closed
 
 `three` is lazy-loaded, so it costs ~2KB at startup and pulls a 130KB gzipped chunk only
-when the panel is first opened. The animation is a per-particle CPU loop, so it runs only
-while the panel is open **and** the window is visible.
+when the panel is first opened (which now means: shortly after launch, since it opens on
+start). The animation is a per-particle CPU loop, so it runs only while the panel is open
+**and** the window is visible.
 
 Each mount creates and owns its own `<canvas>`: a WebGL canvas cannot hand out a second
-context, so reusing one React-rendered canvas meant the second open drew nothing.
+context, so reusing one React-rendered canvas meant a second open drew nothing.
 
-### 5.4 Sending email always requires confirmation
-
-`gmail.send` is the only tool classified `EXTERNAL_COMMUNICATION` with
-`confirmation_required=True`. Reading, searching, summarizing and drafting do not prompt —
-a prompt in front of "check my email" trains the user to click through the one that
-matters. Keyword routing can never resolve to `gmail.send`; composing falls through to the
-planner so a model writes the message and `gmail.draft` saves it for approval.
+A `PanelErrorBoundary` wraps the dashboard and the sphere separately: if either fails to
+render, the failure shows as text on screen instead of an empty panel that looks identical
+to a working one doing nothing.
 
 ---
 
@@ -179,7 +170,7 @@ planner so a model writes the message and `gmail.draft` saves it for approval.
 - **Commit only relevant files.** Never `git add -A`; `.claude/` in particular stays out.
 - **Scan staged diffs for secrets before committing.**
 - **New work lands on `demo` first.** `main` only on explicit instruction.
-- **Give an RCA after fixing a bug** — the cause, not just the change.
+- **Give an RCA after fixing a bug** - the cause, not just the change.
 - **Prove behaviour at runtime.** Do not infer from source, and do not inflate results. If
   a test passes whether or not the code works, it is not a test: several in this codebase
   were caught that way by deliberately breaking the code and confirming the test fails.
@@ -198,5 +189,5 @@ Other scripts, all defined at the repo root and run from there:
 `dev:desktop` (Vite only, no Tauri shell), `build:desktop`, `test:desktop`, `typecheck`.
 
 The engine resolves `.env` and `data/mj.db` against its working directory, which is why
-Tauri launches it from the repo root. AI provider keys and Gmail OAuth credentials are set
-in-app (Settings) and written through to `.env`.
+Tauri launches it from the repo root. AI provider keys are set in-app (Settings) and
+written through to `.env`.

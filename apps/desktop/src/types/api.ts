@@ -77,41 +77,6 @@ export interface UpdateAIKeysPayload {
   gemini_api_key?: string;
 }
 
-/** Whether the Google OAuth client credentials are stored. Never carries raw values. */
-export interface GmailCredentialsStatus {
-  configured: boolean;
-  client_id_preview: string | null;
-  client_secret_configured: boolean;
-}
-
-export interface UpdateGmailCredentialsPayload {
-  client_id?: string;
-  client_secret?: string;
-}
-
-/**
- * Two separate things have to be true before Gmail works: credentials exist
- * (`configured`) and an account has authorized MJ (`connected`). The UI distinguishes
- * them because the fix for each is different.
- */
-export interface GmailConnectionStatus {
-  configured: boolean;
-  connected: boolean;
-  account_email: string | null;
-  scopes: string[];
-  connected_at: string | null;
-}
-
-export interface GmailConnectResponse {
-  status: GmailConnectionStatus;
-  error: string | null;
-}
-
-export interface GmailDisconnectResponse {
-  disconnected: boolean;
-  status: GmailConnectionStatus;
-}
-
 export interface UserPreferences {
   reply_language: string;
   reply_style: string;

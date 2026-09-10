@@ -106,15 +106,6 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Gmail Settings (Phase 4)
-    # These are OAuth *client* credentials identifying MJ to Google, not the user's own
-    # account credentials - MJ never sees those. They come from a Desktop-app OAuth client
-    # the user creates in the Google Cloud console, which is a step nothing here can do on
-    # their behalf. The resulting per-account authorization lives in its own file
-    # (see mj.gmail.token_store), not here.
-    GMAIL_CLIENT_ID: str | None = Field(default=None, description="Google OAuth client ID for Gmail access")
-    GMAIL_CLIENT_SECRET: str | None = Field(default=None, description="Google OAuth client secret for Gmail access")
-
     # Browser Automation Settings (Phase 2.16)
     BROWSER_TYPE: str = Field(
         default="chromium",

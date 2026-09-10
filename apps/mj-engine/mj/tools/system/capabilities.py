@@ -3,45 +3,6 @@ import sys
 from mj.tools.system.models import CapabilityState, SystemCapability
 
 
-def _email_capability() -> SystemCapability:
-    """Describe the Gmail capability as it stands right now (Phase 4).
-
-    Three states, and MJ must not confuse them: no OAuth credentials at all (the user has
-    to create them in Google Cloud), credentials but no connected account (one click in
-    Settings), and connected (it works). The reason string is what the model repeats back
-    to the user, so it names the actual next step rather than "email is unavailable".
-    """
-    try:
-        from mj.core.config import get_settings
-        from mj.gmail.token_store import get_token_store
-
-        settings = get_settings()
-        configured = bool(
-            (getattr(settings, "GMAIL_CLIENT_ID", None) or "").strip()
-            and (getattr(settings, "GMAIL_CLIENT_SECRET", None) or "").strip()
-        )
-        connected = configured and get_token_store().is_connected()
-    except Exception:
-        # Capability reporting must never be the thing that breaks a reply, so an
-        # unreadable token file or half-built settings degrades to "not available".
-        configured, connected = False, False
-
-    if connected:
-        reason = None
-    elif configured:
-        reason = "Gmail credentials are set up but no account is connected yet - connect one in Settings"
-    else:
-        reason = "Gmail needs a Google OAuth client ID and secret, added in Settings"
-
-    return SystemCapability(
-        name="email",
-        available=connected,
-        state=CapabilityState.AVAILABLE if connected else CapabilityState.UNAVAILABLE,
-        description="Gmail: reading, searching, summarizing, drafting, and confirmed sending",
-        reason=reason,
-    )
-
-
 class CapabilityRegistry:
     """Registry maintaining granular availability and implementation states of system capabilities."""
 
@@ -129,22 +90,9 @@ class CapabilityRegistry:
                 description="Controlled local file and folder operations: rename, copy, move, and delete",
                 reason=None,
             ),
-            _email_capability(),
         ]
         for cap in default_items:
             self._capabilities[cap.name] = cap
-
-    def refresh_email_availability(self) -> SystemCapability:
-        """Re-check whether Gmail is usable and update the capability.
-
-        Unlike every other capability here, this one changes while MJ is running - the
-        user can connect or disconnect an account at any time - and the system prompt is
-        built from these entries. Without a refresh, MJ would keep telling the user it
-        cannot read their email for the rest of the session after they just connected it.
-        """
-        capability = _email_capability()
-        self._capabilities[capability.name] = capability
-        return capability
 
     def register_capability(self, capability: SystemCapability) -> None:
         """Register or override a specific system capability."""

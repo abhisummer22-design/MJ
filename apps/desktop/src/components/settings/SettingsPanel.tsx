@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../services/api";
-import { GmailSection } from "./GmailSection";
 import type {
   AIKeysStatusResponse,
   PreferencesResponse,
@@ -198,8 +197,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
           {renderRow("primary", status?.primary)}
           {renderRow("groq", status?.groq)}
           {renderRow("gemini", status?.gemini)}
-
-          <GmailSection />
 
           <h3 className="settings-section-title">Preferences</h3>
           <p className="settings-hint">

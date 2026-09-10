@@ -18,20 +18,6 @@ const mockStatus: AIKeysStatusResponse = {
 describe("SettingsPanel Component", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    // The panel also renders the Gmail section, which loads its own state on mount.
-    // Stub it so these tests stay about the AI keys and don't depend on a backend.
-    vi.spyOn(api, "getGmailCredentialsStatus").mockResolvedValue({
-      configured: false,
-      client_id_preview: null,
-      client_secret_configured: false,
-    });
-    vi.spyOn(api, "getGmailStatus").mockResolvedValue({
-      configured: false,
-      connected: false,
-      account_email: null,
-      scopes: [],
-      connected_at: null,
-    });
   });
 
   it("renders nothing when closed", () => {
@@ -47,15 +33,7 @@ describe("SettingsPanel Component", () => {
     await waitFor(() => {
       expect(screen.getByText(/Configured/)).toBeDefined();
     });
-    // Asserted per provider rather than as a count of "Not set" across the whole panel:
-    // that count also picked up unrelated sections, so adding one broke this test without
-    // anything about the AI providers changing.
-    for (const provider of ["Groq", "Google Gemini"]) {
-      const row = screen.getByText(provider).closest(".settings-row");
-      expect(row?.textContent).toContain("Not set");
-    }
-    const primaryRow = screen.getByText("Local Gateway (Primary)").closest(".settings-row");
-    expect(primaryRow?.textContent).toContain("Configured");
+    expect(screen.getAllByText("Not set")).toHaveLength(2);
     expect(screen.getByText("http://127.0.0.1:8000/v1")).toBeDefined();
   });
 

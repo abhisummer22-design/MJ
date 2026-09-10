@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 import uuid
 from typing import Any
 
@@ -45,17 +44,6 @@ logger = logging.getLogger("mj.agent.controller")
 
 _LAUNCH_VERBS = ("open", "kholo", "khol do", "launch", "start karo", "chalu karo", "chala do")
 """Words that actually ask for an application to be started."""
-
-_EMAIL_WORDS_RE = re.compile(r"\b(?:e-?mails?|gmail|inbox|mails?)\b", re.IGNORECASE)
-"""What marks a request as being about mail. Matched as whole words so "mail" does not
-fire on unrelated text that merely contains those letters."""
-
-_EMAIL_COMPOSE_WORDS = ("bhej", "send", "likh", "write", "draft", "reply", "jawab", "compose")
-_EMAIL_SUMMARY_WORDS = ("summar", "sara", "gist", "kya likha", "kya bola", "batao kya", "catch me up")
-_EMAIL_SEARCH_WORDS = ("from", "se aaye", "se aayi", "dhundho", "search", "find", "khojo", "about", "ke baare")
-_EMAIL_UNREAD_WORDS = ("unread", "naye", "naya", "new", "nahi padhe", "bina padhe")
-
-_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 
 def _first_entity(resolved_req: Any, default: str = "") -> str:
@@ -471,62 +459,6 @@ class AgentController:
 
         return result
 
-    def _resolve_gmail_call(self, text: str, resolved_req) -> tuple[str, dict[str, Any]] | None:
-        """Pick the Gmail tool for a request about mail, or None to leave it to the model.
-
-        Reading mail is resolved here because it needs no writing: "unread emails" maps
-        cleanly onto a filter, "mail from X" onto a search. Composing is deliberately not
-        resolved here and returns None instead. A keyword rule cannot turn "boss ko email
-        bhejo ki kal nahi aaunga" into a subject and a body worth sending - it would put
-        the raw command text into a real draft in the user's account - so that case falls
-        through to the planner, where a model can actually write the message and call
-        gmail.draft with it.
-
-        Nothing here ever resolves to gmail.send. Sending is irreversible and leaves the
-        machine, so it needs an approved draft behind it, not a keyword match.
-        """
-        lowered = text.lower()
-
-        if any(word in lowered for word in _EMAIL_COMPOSE_WORDS):
-            return None
-
-        filters = ["unread"] if any(word in lowered for word in _EMAIL_UNREAD_WORDS) else []
-
-        if any(word in lowered for word in _EMAIL_SUMMARY_WORDS):
-            return "gmail.summarize", {"filters": filters, "max_results": 5}
-
-        address_match = _ADDRESS_RE.search(text)
-        wants_search = any(word in lowered for word in _EMAIL_SEARCH_WORDS)
-
-        if address_match:
-            return "gmail.search", {"sender": address_match.group(0), "max_results": 10}
-
-        if wants_search:
-            query = self._strip_email_words(text)
-            if query:
-                return "gmail.search", {"query": query, "filters": filters, "max_results": 10}
-            # "search my email" with nothing to search for is just a request to see it.
-            return "gmail.inbox", {"filters": filters, "max_results": 10}
-
-        return "gmail.inbox", {"filters": filters, "max_results": 10}
-
-    @staticmethod
-    def _strip_email_words(text: str) -> str:
-        """Reduce "find the email about the invoice" to "invoice".
-
-        Leaving the command words in makes them search terms, and Gmail then looks for
-        messages containing the word "email", which matches almost everything.
-        """
-        stripped = _EMAIL_WORDS_RE.sub(" ", text)
-        stripped = re.sub(
-            r"\b(?:search|find|dhundho|khojo|show|dikhao|batao|mere|meri|my|the|about|ke\s+baare\s+mein|"
-            r"me|karo|kar\s+do|please|se|from|wale|walo|in|for)\b",
-            " ",
-            stripped,
-            flags=re.IGNORECASE,
-        )
-        return re.sub(r"\s+", " ", stripped).strip(" '\"`,.")
-
     def _resolve_tool_and_args(self, route, resolved_req, text: str) -> tuple[str | None, dict[str, Any]]:
         """Map RouteDecision and extracted entities into registered tool call specification."""
         # 0. Web Search (Phase 2.15)
@@ -553,15 +485,6 @@ class AgentController:
             if not clean_query:
                 clean_query = text.strip()
             return "web.search", {"query": clean_query, "max_results": 5}
-
-        # 0.5 Gmail (Phase 4)
-        # Ahead of the launch-verb and file-search rules below on purpose: "open my inbox"
-        # would otherwise launch an application, and "search my emails" would search the
-        # local filesystem. Both fail in a way that looks like MJ ignoring the request.
-        if _EMAIL_WORDS_RE.search(text):
-            gmail_call = self._resolve_gmail_call(text, resolved_req)
-            if gmail_call is not None:
-                return gmail_call
 
         # 1. System Open Application
         # Naming an app is not asking to launch it. The router tags anything mentioning a

@@ -1374,49 +1374,6 @@ body, html, #root {
   border-top: 1px solid #334155;
 }
 
-/* Gmail settings (Phase 4) */
-.gmail-section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.gmail-status-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-}
-
-.gmail-actions {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.gmail-setup-toggle {
-  align-self: flex-start;
-  background: none;
-  border: none;
-  padding: 0;
-  color: #38bdf8;
-  font-size: 0.8rem;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-.gmail-setup-steps {
-  margin: 0;
-  padding-left: 1.1rem;
-  color: #94a3b8;
-  font-size: 0.8rem;
-  line-height: 1.6;
-}
-
-.gmail-setup-steps strong {
-  color: #e2e8f0;
-}
-
 .settings-pref-row {
   display: flex;
   align-items: center;
