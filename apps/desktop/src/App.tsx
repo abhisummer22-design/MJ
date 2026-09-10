@@ -25,7 +25,10 @@ export function App() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const [dashboardOpen, setDashboardOpen] = useState(false);
+  // The dashboard is the screen MJ opens on: it is the one view that says what the
+  // assistant is doing right now, and having to find a button for that made it something
+  // people never saw. Closing it drops straight into the chat underneath.
+  const [dashboardOpen, setDashboardOpen] = useState(true);
   // Hearing the wake word opens the voice panel; it never starts talking on its own.
   const { listening: wakeListening } = useWakeWord(() => setVoiceOpen(true));
 
