@@ -15,6 +15,7 @@ import { useWakeWord } from "./hooks/useWakeWord";
 import { TaskProgress } from "./components/task/TaskProgress";
 import { MemoryPanel } from "./components/memory/MemoryPanel";
 import { DashboardPanel } from "./components/dashboard/DashboardPanel";
+import { PanelErrorBoundary } from "./components/common/PanelErrorBoundary";
 import "./App.css";
 
 export function App() {
@@ -111,7 +112,11 @@ export function App() {
       <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
       <LogsPanel open={logsOpen} onClose={() => setLogsOpen(false)} />
       <MemoryPanel open={memoryOpen} onClose={() => setMemoryOpen(false)} />
-      <DashboardPanel open={dashboardOpen} onClose={() => setDashboardOpen(false)} />
+      {/* A panel that throws while opening would otherwise render nothing at all, which
+          looks exactly like a button that does not work. */}
+      <PanelErrorBoundary label="The activity dashboard could not open">
+        <DashboardPanel open={dashboardOpen} onClose={() => setDashboardOpen(false)} />
+      </PanelErrorBoundary>
     </>
   );
 }

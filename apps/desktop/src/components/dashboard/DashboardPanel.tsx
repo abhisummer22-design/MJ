@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { ACTIVITY_PROFILES } from "../sphere/activityProfiles";
 import { useMJActivity } from "../../hooks/useMJActivity";
 import { useChatStore } from "../../state/chatStore";
+import { PanelErrorBoundary } from "../common/PanelErrorBoundary";
 import "./dashboard.css";
 
 interface DashboardPanelProps {
@@ -85,9 +86,26 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ open, onClose })
 
         <div className="dashboard-body">
           <div className="dashboard-stage">
-            <Suspense fallback={<div className="sphere-container" aria-hidden="true" />}>
-              <ParticleSphere activity={activity} active={open} />
-            </Suspense>
+            {/* The sphere is the decorative half of this screen; the readouts carry the
+                same state. If it cannot load - the chunk fails, or the machine has no
+                WebGL - say so in its place and keep the panel usable, rather than letting
+                it take the dashboard down. */}
+            <PanelErrorBoundary
+              label="The activity sphere could not start"
+              fallback={(message) => (
+                <div className="sphere-container sphere-unavailable">
+                  <p className="sphere-unavailable-title">Activity sphere unavailable</p>
+                  <p className="sphere-unavailable-detail">{message}</p>
+                  <p className="sphere-unavailable-note">
+                    The readouts on the right are still live.
+                  </p>
+                </div>
+              )}
+            >
+              <Suspense fallback={<div className="sphere-container" aria-hidden="true" />}>
+                <ParticleSphere activity={activity} active={open} />
+              </Suspense>
+            </PanelErrorBoundary>
 
             <div className="dashboard-ring" aria-hidden="true">
               <span className="dashboard-ring-arc dashboard-ring-arc-outer" />
