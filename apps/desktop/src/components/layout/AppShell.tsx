@@ -13,7 +13,6 @@ interface AppShellProps {
   onOpenVoice: () => void;
   onOpenLogs: () => void;
   onOpenMemory: () => void;
-  onOpenDashboard: () => void;
   wakeListening?: boolean;
   children: React.ReactNode;
   footer: React.ReactNode;
@@ -29,7 +28,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenVoice,
   onOpenLogs,
   onOpenMemory,
-  onOpenDashboard,
   wakeListening = false,
   children,
   footer,
@@ -53,18 +51,6 @@ export const AppShell: React.FC<AppShellProps> = ({
               Listening
             </span>
           )}
-          <button
-            type="button"
-            className="dashboard-open-btn"
-            onClick={onOpenDashboard}
-            title="Activity dashboard (Ctrl+Shift+D)"
-            aria-label="Open activity dashboard"
-          >
-            {/* Not a ring glyph: at 24px "◎" was near-indistinguishable from the refresh
-                button's "↻" sitting right beside it, which is a real way to click the
-                wrong thing and conclude the dashboard is broken. */}
-            ▦
-          </button>
           <button
             type="button"
             className="voice-open-btn"

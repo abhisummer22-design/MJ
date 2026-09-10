@@ -33,12 +33,14 @@ Per `docs/MJ_Development_Roadmap_v2.md`, Phase 0 through Phase 6 was the whole p
 | 1 | Reasoning, memory, task engine | Done |
 | 2 | Windows system control | Done |
 | 3 | Web search + browser | Done |
-| 4 | Gmail | **Not implemented.** Built once, then removed at the user's request - see §4.1. |
+| 4 | Gmail | **Not implemented.** Built once, then removed at the user's request. |
 | 5 | Voice | Done |
 | 6 | Advanced personal AI (6.1–6.10) | Done |
 
-Work done past the roadmap: a custom `hey_mj` wake word (trained locally), and an activity
-dashboard built on a particle sphere - now the screen MJ opens on.
+Work done past the roadmap: a custom `hey_mj` wake word (trained locally). An activity
+dashboard (a particle-sphere status screen) was also built, then removed at the user's
+request after it turned out to open by default on every launch, which was not wanted -
+see §4.1.
 
 The routing layer still carries `RouteType.GMAIL_ACTION` / `DecisionType.GMAIL_TOOL` and a
 `gmail.send` risk policy entry. Those predate any Gmail implementation - they were laid
@@ -64,7 +66,7 @@ cd apps/mj-engine && uv run pytest -q
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
 ```
-→ 145 passed, typecheck clean, build clean
+→ 117 passed, typecheck clean, build clean (startup bundle ~73.7KB gzipped)
 
 ```bash
 cd apps/desktop/src-tauri && cargo test
@@ -92,28 +94,26 @@ a full local run and pass in isolation; CI skips them (Windows-only guards on Li
 
 ## 4. Known open issues
 
-### 4.1 The dashboard button looked broken - root cause found, worth remembering
+### 4.1 The activity dashboard was tried and removed - do not casually rebuild it
 
-A report came in that the header's dashboard button did nothing in the user's Tauri
-window, with no console error, while the same page worked from every angle it could be
-tested from outside that window (a browser against their own dev server, a production
-build, direct inspection of the served bundle). Rather than keep guessing, a second,
-independent trigger (Ctrl+Shift+D) was added specifically to localize the fault.
+A particle-sphere status screen was built, defaulted to opening on every launch, and the
+user asked for it back out entirely rather than tuned. It is gone: the `dashboard/` and
+`sphere/` component trees, the `three` dependency, the header button, and the
+`PanelErrorBoundary` wrapper that existed only to support it.
 
-The shortcut worked immediately. That meant the panel, the lazy-loaded `three` chunk, and
-WebGL were all fine - the header button was the only thing not working for that user. The
-button was correctly wired and hit-testable at their exact window size, but it sat directly
-beside the refresh button as a nearly identical small circular glyph (`◎` next to `↻`).
-Clicking the wrong one produces exactly this symptom: no visible effect, no error.
+Two things worth knowing if this is revisited:
 
-Fixed by making the dashboard the default view (MJ now opens on it; closing it reveals the
-chat) and changing its glyph to `▦`, clearly distinct from `↻`. A test asserts the two
-glyphs differ so this cannot silently regress. Ctrl+Shift+D still works as a second path in.
-
-The lesson, not just the fix: when two controls are adjacent, similarly shaped, and one is
-reported as "doing nothing," suspect the wrong one is being pressed before suspecting the
-code. A second, independent way to trigger the same action is often the fastest way to find
-out which half of that is true.
+- A real bug surfaced along the way and is worth remembering regardless of the dashboard's
+  fate: a report that the header button "did nothing" turned out to be the button sitting
+  directly beside refresh as a nearly identical small circular glyph (`◎` next to `↻`) -
+  the user was clicking the wrong one. A second, independent trigger (a keyboard shortcut)
+  is what proved that, faster than guessing from the code would have. When two controls are
+  adjacent, similarly shaped, and one is reported as broken, suspect the wrong one is being
+  pressed before suspecting the code.
+- `three` pulled the startup bundle from ~75KB to ~207KB gzipped until it was lazy-loaded
+  behind the panel. If a decorative or occasional-use screen needs a heavy dependency
+  again, load it on demand from the first render, not eagerly - measure the bundle size
+  before and after, the way this was caught.
 
 ### 4.2 `docs/SESSION_SHEET.md` is stale
 
@@ -149,20 +149,6 @@ positives. The model is committed at `apps/mj-engine/mj/voice/models/hey_mj.onnx
 
 Always-on listening is **off by default** and must be enabled in Settings.
 
-### 5.3 The dashboard is deliberately expensive-when-open and free-when-closed
-
-`three` is lazy-loaded, so it costs ~2KB at startup and pulls a 130KB gzipped chunk only
-when the panel is first opened (which now means: shortly after launch, since it opens on
-start). The animation is a per-particle CPU loop, so it runs only while the panel is open
-**and** the window is visible.
-
-Each mount creates and owns its own `<canvas>`: a WebGL canvas cannot hand out a second
-context, so reusing one React-rendered canvas meant a second open drew nothing.
-
-A `PanelErrorBoundary` wraps the dashboard and the sphere separately: if either fails to
-render, the failure shows as text on screen instead of an empty panel that looks identical
-to a working one doing nothing.
-
 ---
 
 ## 6. Conventions that are enforced by review, not by tooling
@@ -174,6 +160,10 @@ to a working one doing nothing.
 - **Prove behaviour at runtime.** Do not infer from source, and do not inflate results. If
   a test passes whether or not the code works, it is not a test: several in this codebase
   were caught that way by deliberately breaking the code and confirming the test fails.
+- **A feature the user did not ask to keep gets removed cleanly, not patched around.**
+  Gmail and the activity dashboard were both built, then both fully reverted on request -
+  restoring shared files to their exact pre-feature state rather than leaving dead code or
+  hidden toggles behind.
 
 ---
 

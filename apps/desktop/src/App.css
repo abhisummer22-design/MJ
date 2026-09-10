@@ -1743,32 +1743,3 @@ body, html, #root {
   background: rgba(220, 38, 38, 0.15);
 }
 
-/* Panel-level failure message (see PanelErrorBoundary). Fixed and centred so it is
-   visible even when the panel it replaced would have covered the screen. */
-.panel-error {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 1100;
-  max-width: 34rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  padding: 1rem 1.25rem;
-  border: 1px solid #7f1d1d;
-  border-radius: 10px;
-  background: #1a0a0a;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
-}
-
-.panel-error-title {
-  color: #fca5a5;
-  font-size: 0.85rem;
-}
-
-.panel-error-detail {
-  color: #fecaca;
-  font-size: 0.78rem;
-  overflow-wrap: anywhere;
-}
