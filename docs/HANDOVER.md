@@ -33,7 +33,7 @@ Per `docs/MJ_Development_Roadmap_v2.md`, Phase 0 through Phase 6 was the whole p
 | 1 | Reasoning, memory, task engine | Done |
 | 2 | Windows system control | Done |
 | 3 | Web search + browser | Done |
-| 4 | Gmail | **Not implemented.** Built once, then removed at the user's request - see §4.1. |
+| 4 | Gmail | **Not implemented.** Built once, then removed at the user's request. |
 | 5 | Voice | Done |
 | 6 | Advanced personal AI (6.1–6.10) | Done |
 
@@ -114,6 +114,15 @@ The lesson, not just the fix: when two controls are adjacent, similarly shaped, 
 reported as "doing nothing," suspect the wrong one is being pressed before suspecting the
 code. A second, independent way to trigger the same action is often the fastest way to find
 out which half of that is true.
+
+A second, costlier mixup followed the same session: a user report of "this dashboard keeps
+coming back, remove it" was taken at face value and the entire feature was deleted (then
+restored once the actual complaint turned out to be the *proactive-suggestions* banner -
+"N action(s) waiting for your approval" - which the user had been calling "dashboard," not
+the particle sphere. The sphere had barely been seen at all, because a stale Tauri window
+(see §5.1's pattern) kept showing the plain chat underneath it instead. When "remove this"
+arrives without a screenshot naming the exact element, get one before deleting a feature -
+two visually distinct things sharing one colloquial name is an easy trap.
 
 ### 4.2 `docs/SESSION_SHEET.md` is stale
 
