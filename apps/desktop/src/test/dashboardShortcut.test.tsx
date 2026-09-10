@@ -1,16 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, act } from "@testing-library/react";
 import { App } from "../App";
 import { useChatStore } from "../state/chatStore";
 
 /**
- * The dashboard is what MJ opens on, and it has two ways in and out: the header button
- * and Ctrl/Cmd+Shift+D.
- *
- * The shortcut exists because of a report where the button appeared to do nothing in the
- * Tauri webview while working everywhere it could be reproduced. It turned out the panel
- * was fine - the shortcut opened it - which is exactly the kind of answer two independent
- * triggers are for.
+ * The dashboard used to be a panel you could open and close over the chat, with a header
+ * button and a Ctrl+Shift+D shortcut as two independent ways in. A user report that the
+ * "cross to cancel" kept dropping them back into a bare chat screen (not what they wanted)
+ * settled the two into one: the dashboard is now the only screen, the chat renders inside
+ * it, and there is nothing left to open, close, or toggle.
  */
 
 vi.mock("../hooks/useWebSocket", () => ({
@@ -28,72 +26,42 @@ vi.mock("../hooks/useBackendStatus", () => ({
 
 vi.mock("../hooks/useWakeWord", () => ({ useWakeWord: () => ({ listening: false }) }));
 
-const overlay = () => document.querySelector(".dashboard-overlay");
+const embed = () => document.querySelector(".dashboard-embed");
 
-describe("dashboard triggers", () => {
+describe("the merged dashboard", () => {
   beforeEach(() => {
     act(() => {
       useChatStore.setState({ messages: [], pendingConfirmations: [], lastError: null, isStreaming: false });
     });
   });
 
-  it("is open when the app starts", () => {
-    /* The whole point of the screen is to say what MJ is doing; behind a button nobody
-       pressed, it may as well not exist. */
+  it("is on screen as soon as the app starts, with no button needed to reach it", () => {
     render(<App />);
 
-    expect(overlay()).not.toBeNull();
+    expect(embed()).not.toBeNull();
   });
 
-  it("closes from its own close button, revealing the chat underneath", () => {
+  it("has no close control and no header button for it", () => {
     render(<App />);
 
-    fireEvent.click(screen.getByLabelText("Close dashboard"));
+    expect(screen.queryByLabelText("Close dashboard")).toBeNull();
+    expect(screen.queryByLabelText("Open activity dashboard")).toBeNull();
+  });
 
-    expect(overlay()).toBeNull();
+  it("does not toggle on Ctrl+Shift+D - there is nothing left to toggle", () => {
+    render(<App />);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", ctrlKey: true, shiftKey: true }));
+    });
+
+    expect(embed()).not.toBeNull();
+  });
+
+  it("shows the chat input inside the same screen as the sphere", () => {
+    render(<App />);
+
+    expect(embed()?.querySelector(".sphere-container")).not.toBeNull();
     expect(screen.getByPlaceholderText(/type a message/i)).toBeInTheDocument();
-  });
-
-  it("reopens from the header button after being closed", () => {
-    render(<App />);
-    fireEvent.click(screen.getByLabelText("Close dashboard"));
-    expect(overlay()).toBeNull();
-
-    fireEvent.click(screen.getByLabelText("Open activity dashboard"));
-
-    expect(overlay()).not.toBeNull();
-  });
-
-  it("toggles with Ctrl+Shift+D, without touching the button", () => {
-    render(<App />);
-
-    fireEvent.keyDown(window, { key: "D", ctrlKey: true, shiftKey: true });
-    expect(overlay()).toBeNull();
-
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true });
-    expect(overlay()).not.toBeNull();
-  });
-
-  it("ignores the key without both modifiers", () => {
-    /* Plain "d" is a character someone is typing into the chat box, and Ctrl+D alone is
-       taken by the browser; neither should toggle a panel over what they are doing. */
-    render(<App />);
-    fireEvent.click(screen.getByLabelText("Close dashboard"));
-
-    fireEvent.keyDown(window, { key: "d" });
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
-
-    expect(overlay()).toBeNull();
-  });
-
-  it("keeps the dashboard button distinguishable from the refresh button next to it", () => {
-    /* Both sat in the same row as small circular glyphs ("◎" beside "↻"), which is a real
-       way to click the wrong one and conclude the dashboard is broken. */
-    render(<App />);
-
-    const dashboard = screen.getByLabelText("Open activity dashboard");
-    const refresh = screen.getByLabelText("Refresh connection");
-
-    expect(dashboard.textContent).not.toBe(refresh.textContent);
   });
 });

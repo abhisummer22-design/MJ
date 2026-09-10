@@ -38,7 +38,8 @@ Per `docs/MJ_Development_Roadmap_v2.md`, Phase 0 through Phase 6 was the whole p
 | 6 | Advanced personal AI (6.1–6.10) | Done |
 
 Work done past the roadmap: a custom `hey_mj` wake word (trained locally), and an activity
-dashboard built on a particle sphere - now the screen MJ opens on.
+dashboard built on a particle sphere - now the app's one screen, with chat merged into it
+(see §4.3).
 
 The routing layer still carries `RouteType.GMAIL_ACTION` / `DecisionType.GMAIL_TOOL` and a
 `gmail.send` risk policy entry. Those predate any Gmail implementation - they were laid
@@ -106,9 +107,12 @@ button was correctly wired and hit-testable at their exact window size, but it s
 beside the refresh button as a nearly identical small circular glyph (`◎` next to `↻`).
 Clicking the wrong one produces exactly this symptom: no visible effect, no error.
 
-Fixed by making the dashboard the default view (MJ now opens on it; closing it reveals the
-chat) and changing its glyph to `▦`, clearly distinct from `↻`. A test asserts the two
-glyphs differ so this cannot silently regress. Ctrl+Shift+D still works as a second path in.
+First fixed by making the dashboard the default view (MJ opened on it; closing it revealed
+the chat) and changing its glyph to `▦`, clearly distinct from `↻`. Ctrl+Shift+D worked as a
+second path in.
+
+That open/close design is gone now (see §4.3) - there is no button and no glyph left to
+confuse with anything.
 
 The lesson, not just the fix: when two controls are adjacent, similarly shaped, and one is
 reported as "doing nothing," suspect the wrong one is being pressed before suspecting the
@@ -124,7 +128,25 @@ the particle sphere. The sphere had barely been seen at all, because a stale Tau
 arrives without a screenshot naming the exact element, get one before deleting a feature -
 two visually distinct things sharing one colloquial name is an easy trap.
 
-### 4.2 `docs/SESSION_SHEET.md` is stale
+### 4.3 The dashboard and the chat are now one screen, not two
+
+The open/close design described in §4.1 is gone. A user reported that its close (`×`)
+button routinely dropped them back into a bare chat screen they did not want to see, and
+asked for the two to be merged into a single screen with nothing left to cancel out of.
+
+`DashboardPanel` no longer takes `open`/`onClose` props - it always renders, has no close
+button, and takes the chat as `children` instead of the chat living behind it: `App.tsx`
+passes `<SuggestionsStrip />`, `<TaskProgress />` and `<ChatArea />` into it, and they render
+inside `.dashboard-chat`, below the sphere/readouts HUD (`.dashboard-hud`), in the same
+scroll region. The header's `▦` button, the `Ctrl+Shift+D` shortcut, and the `dashboardOpen`
+state in `App.tsx` are all gone with it - there is nothing left to toggle.
+
+One consequence worth knowing: the sphere (`ParticleSphere`, still lazy-loaded) is now
+always `active`, since there is no closed state that would otherwise stop its render loop.
+§5.3's "expensive-when-open, free-when-closed" framing no longer applies - it is simply
+always on for the life of the session.
+
+### 4.4 `docs/SESSION_SHEET.md` is stale
 
 It claims 501 backend / 47 frontend tests and was last touched 2026-08-29. The real numbers
 are in §3. Either update it or delete it; leaving it is actively misleading.
@@ -158,12 +180,13 @@ positives. The model is committed at `apps/mj-engine/mj/voice/models/hey_mj.onnx
 
 Always-on listening is **off by default** and must be enabled in Settings.
 
-### 5.3 The dashboard is deliberately expensive-when-open and free-when-closed
+### 5.3 The dashboard's `three` chunk loads once, at launch, and stays loaded
 
-`three` is lazy-loaded, so it costs ~2KB at startup and pulls a 130KB gzipped chunk only
-when the panel is first opened (which now means: shortly after launch, since it opens on
-start). The animation is a per-particle CPU loop, so it runs only while the panel is open
-**and** the window is visible.
+`three` is lazy-loaded, so it costs ~2KB at startup and pulls a 130KB gzipped chunk in
+shortly after launch, when `DashboardPanel` first mounts. Since §4.3, the dashboard is the
+app's only screen and is never unmounted, so this happens exactly once per session rather
+than on every open - there is no closed state to return the cost to. The animation is a
+per-particle CPU loop that keeps running for as long as the window is visible.
 
 Each mount creates and owns its own `<canvas>`: a WebGL canvas cannot hand out a second
 context, so reusing one React-rendered canvas meant a second open drew nothing.

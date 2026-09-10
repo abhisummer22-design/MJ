@@ -2,23 +2,21 @@
    Kept in its own file rather than App.css: it is a self-contained screen, and App.css is
    already long enough that finding anything in it is a chore. */
 
-.dashboard-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(2, 6, 16, 0.92);
-  backdrop-filter: blur(6px);
+/* This is the app's permanent screen, not a modal, so it fills .app-content in the
+   normal flow rather than sitting fixed above it - there is no chat underneath to
+   cover, because the chat renders inside .dashboard-chat below. */
+.dashboard-embed {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
   padding: 1.25rem;
 }
 
 .dashboard-shell {
   position: relative;
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  max-width: 1100px;
-  height: min(88vh, 760px);
   background: linear-gradient(160deg, #060b18 0%, #030711 55%, #05070f 100%);
   border: 1px solid #1e3a5f;
   border-radius: 14px;
@@ -94,30 +92,37 @@
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
-.dashboard-close-btn {
-  background: transparent;
-  border: 1px solid #1e3a5f;
-  color: #94a3b8;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 1rem;
-  line-height: 1;
-}
-
-.dashboard-close-btn:hover {
-  border-color: #38bdf8;
-  color: #e2e8f0;
-}
-
 .dashboard-body {
   position: relative;
   z-index: 2;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dashboard-hud {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
+  height: 46%;
+  min-height: 260px;
+}
+
+/* The chat that used to live behind the dashboard now lives inside it: same message
+   list and input flow, just scrolling in the space below the HUD instead of a
+   separate screen you had to close this one to reach. */
+.dashboard-chat {
+  flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #16324f;
+  background: rgba(3, 8, 18, 0.4);
+  overflow: hidden;
+}
+
+.dashboard-chat .chat-area {
+  flex: 1;
 }
 
 .dashboard-stage {
@@ -401,31 +406,11 @@
   overflow-wrap: anywhere;
 }
 
-.dashboard-open-btn {
-  background: transparent;
-  border: 1px solid #334155;
-  color: #94a3b8;
-  border-radius: 6px;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-size: 0.95rem;
-  transition: all 0.15s;
-}
-
-.dashboard-open-btn:hover {
-  background: rgba(56, 189, 248, 0.12);
-  border-color: #38bdf8;
-  color: #38bdf8;
-}
-
 @media (max-width: 860px) {
-  .dashboard-body {
+  .dashboard-hud {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(260px, 1fr) auto;
+    grid-template-rows: minmax(200px, 1fr) auto;
+    height: auto;
   }
 
   .dashboard-stage {

@@ -40,16 +40,10 @@ describe("DashboardPanel", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders nothing when closed", () => {
-    const { container } = render(<DashboardPanel open={false} onClose={vi.fn()} />);
-
-    expect(container.firstChild).toBeNull();
-  });
-
   it("reports idle when connected with nothing in flight", () => {
     setStoreState({ connectionStatus: "CONNECTED" });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getAllByText("IDLE").length).toBeGreaterThan(0);
   });
@@ -57,7 +51,7 @@ describe("DashboardPanel", () => {
   it("reports offline when the engine is unreachable", () => {
     setStoreState({ connectionStatus: "DISCONNECTED" });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getAllByText("OFFLINE").length).toBeGreaterThan(0);
     // Appears twice by design: once as the caption under the sphere, once in the STATE
@@ -68,7 +62,7 @@ describe("DashboardPanel", () => {
   it("reports speaking while a reply is streaming", () => {
     setStoreState({ isStreaming: true });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getAllByText("SPEAKING").length).toBeGreaterThan(0);
   });
@@ -76,7 +70,7 @@ describe("DashboardPanel", () => {
   it("reports thinking while waiting on the model", () => {
     setStoreState({ isLoading: true });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getAllByText("THINKING").length).toBeGreaterThan(0);
   });
@@ -86,7 +80,7 @@ describe("DashboardPanel", () => {
       activeAgentTask: { taskId: "t1", toolName: "system.open_application", status: "RUNNING" },
     });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getAllByText("THINKING").length).toBeGreaterThan(0);
     expect(screen.getAllByText("system.open_application").length).toBeGreaterThan(0);
@@ -97,7 +91,7 @@ describe("DashboardPanel", () => {
        engine cannot be saying anything if it cannot be reached. */
     setStoreState({ connectionStatus: "DISCONNECTED", isStreaming: true, isLoading: true });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getAllByText("OFFLINE").length).toBeGreaterThan(0);
     expect(screen.queryByText("SPEAKING")).toBeNull();
@@ -108,7 +102,7 @@ describe("DashboardPanel", () => {
       activeAgentTask: { taskId: "t1", toolName: "web.search", status: "RUNNING", completedSteps: 2, totalSteps: 5 },
     });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     expect(screen.getByText("2/5")).toBeInTheDocument();
   });
@@ -120,19 +114,26 @@ describe("DashboardPanel", () => {
       });
     });
 
-    render(<DashboardPanel open onClose={vi.fn()} />);
+    render(<DashboardPanel />);
 
     const value = screen.getByText("2");
     expect(value.className).toContain("dashboard-value-alert");
   });
 
-  it("closes when the close button is pressed", () => {
-    const onClose = vi.fn();
-    render(<DashboardPanel open onClose={onClose} />);
+  it("has no close control - it is the app's one screen, not a panel over the chat", () => {
+    render(<DashboardPanel />);
 
-    screen.getByLabelText("Close dashboard").click();
+    expect(screen.queryByLabelText("Close dashboard")).toBeNull();
+  });
 
-    expect(onClose).toHaveBeenCalled();
+  it("renders its children (the chat) inside itself rather than behind it", () => {
+    render(
+      <DashboardPanel>
+        <div data-testid="chat-slot">chat goes here</div>
+      </DashboardPanel>,
+    );
+
+    expect(screen.getByTestId("chat-slot")).toBeInTheDocument();
   });
 });
 

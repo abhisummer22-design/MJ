@@ -6,8 +6,7 @@ import { PanelErrorBoundary } from "../common/PanelErrorBoundary";
 import "./dashboard.css";
 
 interface DashboardPanelProps {
-  open: boolean;
-  onClose: () => void;
+  children?: React.ReactNode;
 }
 
 /**
@@ -36,8 +35,12 @@ function formatUptime(startedAt: number): string {
  * The sphere carries the state at a glance; everything around it says where that state
  * came from. That pairing is deliberate - a glowing orb on its own is decoration, and the
  * point of this screen is that you can trust what it is telling you about the engine.
+ *
+ * This is the app's one screen, not a panel that opens over the chat: it has no close
+ * button, and the chat itself (passed in as `children`) renders inside it rather than
+ * behind it, so there is nothing separate left to reveal or hide.
  */
-export const DashboardPanel: React.FC<DashboardPanelProps> = ({ open, onClose }) => {
+export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children }) => {
   const { activity, reason, taskLabel, taskProgress, pendingConfirmations, messageCount } = useMJActivity();
   const backendInfo = useChatStore((s) => s.backendInfo);
   const lastError = useChatStore((s) => s.lastError);
@@ -47,28 +50,20 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ open, onClose })
   const openedAtRef = useRef<number>(Date.now());
 
   useEffect(() => {
-    if (open) openedAtRef.current = Date.now();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
     setHistory((prev) => [...prev, activity].slice(-HISTORY_LENGTH));
-  }, [activity, open]);
+  }, [activity]);
 
   useEffect(() => {
-    if (!open) return;
     const tick = () => setUptime(formatUptime(openedAtRef.current));
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [open]);
-
-  if (!open) return null;
+  }, []);
 
   const profile = ACTIVITY_PROFILES[activity];
 
   return (
-    <div className="dashboard-overlay" role="dialog" aria-modal="true" aria-label="MJ activity dashboard">
+    <div className="dashboard-embed" role="region" aria-label="MJ activity dashboard">
       <div className="dashboard-shell">
         <div className="dashboard-grid-bg" aria-hidden="true" />
         <div className="dashboard-scanline" aria-hidden="true" />
@@ -79,12 +74,10 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ open, onClose })
             <h2 className="dashboard-title">MJ // ACTIVITY</h2>
             <span className="dashboard-uptime">SESSION {uptime}</span>
           </div>
-          <button type="button" className="dashboard-close-btn" onClick={onClose} aria-label="Close dashboard">
-            ×
-          </button>
         </header>
 
         <div className="dashboard-body">
+          <div className="dashboard-hud">
           <div className="dashboard-stage">
             {/* The sphere is the decorative half of this screen; the readouts carry the
                 same state. If it cannot load - the chunk fails, or the machine has no
@@ -103,7 +96,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ open, onClose })
               )}
             >
               <Suspense fallback={<div className="sphere-container" aria-hidden="true" />}>
-                <ParticleSphere activity={activity} active={open} />
+                <ParticleSphere activity={activity} active />
               </Suspense>
             </PanelErrorBoundary>
 
@@ -197,6 +190,9 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ open, onClose })
               </section>
             )}
           </aside>
+        </div>
+
+        <div className="dashboard-chat">{children}</div>
         </div>
       </div>
     </div>
