@@ -5,17 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { VoiceClient, type VoiceStatus, type VoiceToolStatusDetail } from "../services/voiceClient";
 import { api } from "../services/api";
-
-// getUserMedia rejects with a DOMException (e.g. NotFoundError, NotAllowedError), which
-// does not reliably satisfy `instanceof Error` across engines - a plain `.message` check
-// covers it too, rather than every mic failure falling through to a generic message.
-function extractErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error) return err.message;
-  if (err && typeof err === "object" && "message" in err && typeof (err as { message: unknown }).message === "string") {
-    return (err as { message: string }).message;
-  }
-  return fallback;
-}
+import { getErrorMessage } from "../utils/errors";
 
 export function useVoice() {
   const [status, setStatus] = useState<VoiceStatus>("idle");
@@ -55,7 +45,7 @@ export function useVoice() {
     } catch (err) {
       clientRef.current = null;
       setStatus("idle");
-      setError(extractErrorMessage(err, "Failed to start voice mode"));
+      setError(getErrorMessage(err, "Failed to start voice mode"));
     }
   }, []);
 

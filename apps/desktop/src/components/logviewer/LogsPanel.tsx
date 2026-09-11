@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../services/api";
 import { usePolling } from "../../hooks/usePolling";
+import { getErrorMessage } from "../../utils/errors";
 
 interface LogsPanelProps {
   open: boolean;
@@ -49,7 +50,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ open, onClose }) => {
       setLogPath(res.path);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to read the session log.");
+      setError(getErrorMessage(err, "Failed to read the session log."));
     } finally {
       inFlight.current = false;
     }

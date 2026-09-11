@@ -6,6 +6,7 @@ import { useEffect, useCallback } from "react";
 import { api } from "../services/api";
 import { initSessionAuth } from "../services/auth";
 import { useChatStore } from "../state/chatStore";
+import { getErrorMessage } from "../utils/errors";
 
 export function useBackendStatus(pollIntervalMs: number = 5000) {
   const connectionStatus = useChatStore((s) => s.connectionStatus);
@@ -33,8 +34,7 @@ export function useBackendStatus(pollIntervalMs: number = 5000) {
       setError(null);
     } catch (err: unknown) {
       setConnectionStatus("DISCONNECTED");
-      const message = err instanceof Error ? err.message : "Cannot connect to MJ Engine backend.";
-      setError(message);
+      setError(getErrorMessage(err, "Cannot connect to MJ Engine backend."));
     }
   }, [setConnectionStatus, setBackendInfo, setError]);
 

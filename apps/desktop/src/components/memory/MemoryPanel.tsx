@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../services/api";
 import type { MemoryItem } from "../../types/api";
+import { getErrorMessage } from "../../utils/errors";
 
 interface MemoryPanelProps {
   open: boolean;
@@ -26,7 +27,7 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({ open, onClose }) => {
       setError(null);
       setMemories((await api.getMemories()).memories);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load memories.");
+      setError(getErrorMessage(err, "Failed to load memories."));
     } finally {
       setLoading(false);
     }
@@ -45,7 +46,7 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({ open, onClose }) => {
       await api.forgetMemory(memory.memory_id, permanent);
       setMemories((prev) => prev.filter((m) => m.memory_id !== memory.memory_id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to forget this memory.");
+      setError(getErrorMessage(err, "Failed to forget this memory."));
     } finally {
       setBusyId(null);
     }

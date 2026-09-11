@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../services/api";
 import { usePolling } from "../../hooks/usePolling";
 import type { Suggestion } from "../../types/api";
+import { getErrorMessage } from "../../utils/errors";
 
 const REFRESH_INTERVAL_MS = 60000;
 
@@ -49,7 +50,7 @@ export const SuggestionsStrip: React.FC = () => {
       // untouched, with nothing telling the user the resume had not happened.
       setErrors((prev) => ({
         ...prev,
-        [suggestion.id]: err instanceof Error ? err.message : "Could not resume this task.",
+        [suggestion.id]: getErrorMessage(err, "Could not resume this task."),
       }));
     } finally {
       setBusyId(null);

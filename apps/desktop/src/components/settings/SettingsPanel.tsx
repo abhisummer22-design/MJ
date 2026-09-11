@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../services/api";
+import { getErrorMessage } from "../../utils/errors";
 import type {
   AIKeysStatusResponse,
   PreferencesResponse,
@@ -55,7 +56,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
       const res = await api.getAIKeysStatus();
       setStatus(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load AI provider settings.");
+      setError(getErrorMessage(err, "Failed to load AI provider settings."));
     }
   }, []);
 
@@ -66,7 +67,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
       setPrefsError(null);
       setPrefs(await api.getPreferences());
     } catch (err) {
-      setPrefsError(err instanceof Error ? err.message : "Failed to load preferences.");
+      setPrefsError(getErrorMessage(err, "Failed to load preferences."));
     }
   }, []);
 
@@ -78,7 +79,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
       setPrefs(await api.updatePreferences(payload));
       setSavedMessage("Preference saved.");
     } catch (err) {
-      setPrefsError(err instanceof Error ? err.message : "Failed to save preference.");
+      setPrefsError(getErrorMessage(err, "Failed to save preference."));
     } finally {
       setPrefsBusy(false);
     }
@@ -109,7 +110,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
       setInputs((prev) => ({ ...prev, [provider]: "" }));
       setSavedMessage(`${PROVIDER_LABELS[provider]} key saved.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save key.");
+      setError(getErrorMessage(err, "Failed to save key."));
     } finally {
       setBusy(null);
     }
@@ -124,7 +125,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
       setStatus(res);
       setSavedMessage(`${PROVIDER_LABELS[provider]} key cleared.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to clear key.");
+      setError(getErrorMessage(err, "Failed to clear key."));
     } finally {
       setBusy(null);
     }

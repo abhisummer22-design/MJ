@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import type { ConfirmationItem } from "../../types/api";
 import { api } from "../../services/api";
 import { useChatStore } from "../../state/chatStore";
+import { getErrorMessage } from "../../utils/errors";
 
 interface ConfirmationModalProps {
   confirmations: ConfirmationItem[];
@@ -26,7 +27,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
       await api.approveConfirmation(current.confirmation_id);
       removeConfirmation(current.confirmation_id);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to approve action.");
+      setActionError(getErrorMessage(err, "Failed to approve action."));
     } finally {
       setSubmittingId(null);
     }
@@ -39,7 +40,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
       await api.rejectConfirmation(current.confirmation_id);
       removeConfirmation(current.confirmation_id);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to reject action.");
+      setActionError(getErrorMessage(err, "Failed to reject action."));
     } finally {
       setSubmittingId(null);
     }

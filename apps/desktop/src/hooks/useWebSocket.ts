@@ -6,6 +6,7 @@ import { useEffect, useCallback, useRef } from "react";
 import { wsService } from "../services/websocket";
 import { useChatStore } from "../state/chatStore";
 import type { WSServerMessage } from "../types/api";
+import { getErrorMessage } from "../utils/errors";
 
 export function useWebSocket() {
   const {
@@ -144,8 +145,7 @@ export function useWebSocket() {
         activeReqIdRef.current = reqId;
       } catch (err) {
         setLoading(false);
-        const errMsg = err instanceof Error ? err.message : "Failed to send message over WebSocket";
-        setError(errMsg);
+        setError(getErrorMessage(err, "Failed to send message over WebSocket"));
       }
     },
     [addMessage, isStreaming, isLoading, setError, setLoading]

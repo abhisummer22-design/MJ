@@ -147,9 +147,6 @@ export interface ApiErrorResponse {
 // WebSocket Streaming Protocol Types
 // ==========================================
 
-export type WSClientMessageType = "USER_INPUT" | "INTERRUPT";
-export type WSServerMessageType = "RESPONSE_START" | "TEXT_DELTA" | "RESPONSE_COMPLETE" | "ERROR";
-
 export interface WSUserInputMessage {
   type: "USER_INPUT";
   request_id: string;
