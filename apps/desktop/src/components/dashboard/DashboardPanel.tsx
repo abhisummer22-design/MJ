@@ -3,6 +3,7 @@ import { ACTIVITY_PROFILES } from "../sphere/activityProfiles";
 import { useMJActivity } from "../../hooks/useMJActivity";
 import { useChatStore } from "../../state/chatStore";
 import { PanelErrorBoundary } from "../common/PanelErrorBoundary";
+import { MemorySnippetsCard } from "./MemorySnippetsCard";
 import "./dashboard.css";
 
 interface DashboardPanelProps {
@@ -166,6 +167,8 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children }) => {
                 </div>
               )}
             </section>
+
+            <MemorySnippetsCard />
 
             <section className="dashboard-card">
               <h3 className="dashboard-card-title">TIMELINE</h3>
