@@ -20,8 +20,10 @@ from mj.core.logging import get_logger
 from mj.core.session_logger import log_session_activity
 from mj.entities import get_entity_service
 from mj.nlp import get_nlp_service
+from mj.nlp.command_matcher import is_clear_chat_command
 from mj.persistence.database import get_db_manager
 from mj.preferences.models import UserPreferences
+
 from mj.security.auth import verify_ws_auth
 from mj.working_context import get_working_context_manager
 
@@ -263,6 +265,31 @@ async def websocket_chat_endpoint(
                     conversation_context=conv_context,
                 )
 
+                # 4.5. Intercept System / Local Commands (e.g. clear chat) before persistence and AI provider
+                if is_clear_chat_command(user_text):
+                    try:
+                        async with db_manager.session() as db:
+                            from mj.persistence.service import PersistenceService
+
+                            service = PersistenceService(db)
+                            await service.clear_session_messages(session_id=session_id)
+                    except Exception:
+                        logger.exception("Failed to clear messages from database for session %s", session_id)
+
+                    context_manager = get_context_manager()
+                    context_manager.clear_context(session_id)
+                    working_context_manager = get_working_context_manager()
+                    working_context_manager.clear(session_id)
+
+                    await websocket.send_json(WSResponseStartMessage(request_id=req_id).model_dump())
+                    await websocket.send_json(
+                        WSTextDeltaMessage(request_id=req_id, content="Chat history cleared.").model_dump()
+                    )
+                    await websocket.send_json(
+                        WSResponseCompleteMessage(request_id=req_id, truncated=False).model_dump()
+                    )
+                    continue
+
                 conv_id: str | None = None
                 raw_history = []
                 memory_context: list[dict] = []
@@ -273,6 +300,7 @@ async def websocket_chat_endpoint(
                 # ==========================================
                 # Transaction 1: Persist User Message, Fetch History & Long-Term Memory
                 # ==========================================
+
                 try:
                     async with db_manager.session() as db:
                         from mj.memory.manager import get_memory_manager

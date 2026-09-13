@@ -31,6 +31,8 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .pnpm-debug.log*
+test-results/
+playwright-report/
 
 # Tauri & Rust
 target/
@@ -59,3 +61,10 @@ Desktop.ini
 *.swp
 *.swo
 *~
+
+# AI Agent & local environment artifacts
+.agents/
+.claude/
+.planning/
+.roomodes
+.coderabbit.yaml

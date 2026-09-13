@@ -31,6 +31,7 @@ export function useMJActivity(): MJActivitySnapshot {
   const activeAgentTask = useChatStore((s) => s.activeAgentTask);
   const pendingConfirmations = useChatStore((s) => s.pendingConfirmations);
   const messages = useChatStore((s) => s.messages);
+  const voiceStatus = useChatStore((s) => s.voiceStatus);
 
   const taskRunning = Boolean(activeAgentTask?.taskId) && activeAgentTask?.status !== "COMPLETED";
 
@@ -40,12 +41,18 @@ export function useMJActivity(): MJActivitySnapshot {
   if (connectionStatus !== "CONNECTED") {
     activity = "offline";
     reason = connectionStatus === "CONNECTING" ? "Reconnecting to the engine" : "Engine not reachable";
-  } else if (isStreaming) {
+  } else if (voiceStatus === "speaking" || isStreaming) {
     activity = "speaking";
-    reason = "Streaming a reply";
-  } else if (taskRunning) {
+    reason = voiceStatus === "speaking" ? "Speaking live response" : "Streaming a reply";
+  } else if (taskRunning || voiceStatus === "processing") {
     activity = "thinking";
-    reason = activeAgentTask?.description || activeAgentTask?.toolName || "Running a task";
+    reason = activeAgentTask?.description || activeAgentTask?.toolName || "Processing request";
+  } else if (voiceStatus === "connecting") {
+    activity = "thinking";
+    reason = "Connecting audio stream";
+  } else if (voiceStatus === "listening") {
+    activity = "idle";
+    reason = "Listening for your voice";
   } else if (isLoading) {
     activity = "thinking";
     reason = "Waiting on the model";

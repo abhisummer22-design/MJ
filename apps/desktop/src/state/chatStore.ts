@@ -30,6 +30,8 @@ interface ChatState {
     completedSteps?: number;
     totalSteps?: number;
   } | null;
+  voiceStatus: string | null;
+  taskRefreshTrigger: number;
 
   // Actions
   addMessage: (role: MessageRole, content: string, id?: string) => ChatMessage;
@@ -46,7 +48,9 @@ interface ChatState {
   removeConfirmation: (confirmationId: string) => void;
   setPendingConfirmations: (items: ConfirmationItem[]) => void;
   setActiveAgentTask: (task: any) => void;
+  setVoiceStatus: (status: string | null) => void;
   clearMessages: () => void;
+  triggerTaskRefresh: () => void;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -59,6 +63,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   backendInfo: null,
   pendingConfirmations: [],
   activeAgentTask: null,
+  voiceStatus: null,
+  taskRefreshTrigger: 0,
 
   addMessage: (role: MessageRole, content: string, id?: string) => {
     const newMessage: ChatMessage = {
@@ -178,10 +184,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
         typeof activeAgentTask === "function" ? activeAgentTask(state.activeAgentTask) : activeAgentTask,
     })),
 
-  clearMessages: () =>
-    set({
+  setVoiceStatus: (voiceStatus: string | null) => set({ voiceStatus }),
+
+  clearMessages: () => {
+    set((state) => ({
       messages: [],
       isStreaming: false,
       streamingMessageId: null,
-    }),
+      taskRefreshTrigger: state.taskRefreshTrigger + 1,
+    }));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mj:refresh-tasks"));
+    }
+  },
+
+  triggerTaskRefresh: () => {
+    set((state) => ({
+      taskRefreshTrigger: state.taskRefreshTrigger + 1,
+    }));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mj:refresh-tasks"));
+    }
+  },
 }));

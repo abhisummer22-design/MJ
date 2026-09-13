@@ -70,3 +70,40 @@ async def get_session_history(
         conversation_id=active_conv.id,
         messages=history_items,
     )
+
+
+class ClearSessionHistoryResponse(BaseModel):
+    """Schema for clearing session message history response."""
+
+    session_id: str = Field(..., description="Session identifier")
+    deleted_count: int = Field(..., description="Number of deleted messages")
+    status: str = Field(default="cleared", description="Operation status")
+
+
+@router.delete("/{session_id}/messages", response_model=ClearSessionHistoryResponse)
+async def clear_session_history(
+    session_id: str,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ClearSessionHistoryResponse:
+    """Clear conversation history for a given session."""
+    service = PersistenceService(db)
+    deleted_count = await service.clear_session_messages(session_id=session_id)
+
+    from mj.context.manager import get_context_manager
+    from mj.working_context.manager import get_working_context_manager
+
+    get_context_manager().clear_context(session_id)
+    get_working_context_manager().clear(session_id)
+
+    log_session_activity(
+        session_id=session_id,
+        event="HISTORY_CLEARED",
+        details=f"deleted_count={deleted_count}",
+    )
+
+    return ClearSessionHistoryResponse(
+        session_id=session_id,
+        deleted_count=deleted_count,
+        status="cleared",
+    )
+

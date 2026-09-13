@@ -287,3 +287,160 @@ async def test_a_failing_saver_does_not_break_execution():
     result = await loop.run_task(_task(step_count=1), _state(), _context())
 
     assert result.status == AgentStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_recover_interrupted_tasks_with_zero_steps_marks_failed(db_manager: DatabaseManager):
+    """Zero-step protection: tasks interrupted before completing step 1 must be marked FAILED."""
+    import mj.persistence.database as database_module
+
+    prev = database_module._db_manager_instance
+    database_module._db_manager_instance = db_manager
+    try:
+        async with db_manager.session() as session:
+            await TaskRepository(session).upsert(
+                task_id="t_zero",
+                session_id="s",
+                user_request="test request",
+                status=TaskStatus.RUNNING.value,
+                steps_json=[{"step_id": "s1", "status": "PENDING"}],
+            )
+
+        recovered = await task_store.recover_interrupted_tasks()
+        assert recovered >= 1
+
+        async with db_manager.session() as session:
+            rec = await TaskRepository(session).get("t_zero")
+            assert rec is not None
+            assert rec.status == "FAILED"
+            assert rec.error_message == "INTERRUPTED_BEFORE_FIRST_STEP"
+            assert rec.completed_at is not None
+            assert (rec.context_json or {}).get("dismissed") is True
+            assert (rec.context_json or {}).get("notifiable") is False
+    finally:
+        database_module._db_manager_instance = prev
+
+
+@pytest.mark.asyncio
+async def test_recover_interrupted_tasks_reconciles_existing_zero_step_failed_tasks(db_manager: DatabaseManager):
+    """Existing 0-step FAILED tasks from previous runs are reconciled with dismissed=True."""
+    import mj.persistence.database as database_module
+
+    prev = database_module._db_manager_instance
+    database_module._db_manager_instance = db_manager
+    try:
+        async with db_manager.session() as session:
+            await TaskRepository(session).upsert(
+                task_id="t_old_zero",
+                session_id="s",
+                user_request="test stale request",
+                status=TaskStatus.FAILED.value,
+                steps_json=[],
+                summary="Interrupted before completing first step.",
+                error_message="INTERRUPTED_BEFORE_FIRST_STEP",
+                context_json={},
+            )
+
+        recovered = await task_store.recover_interrupted_tasks()
+        assert recovered >= 1
+
+        async with db_manager.session() as session:
+            rec = await TaskRepository(session).get("t_old_zero")
+            assert rec is not None
+            assert rec.status == "FAILED"
+            assert (rec.context_json or {}).get("dismissed") is True
+            assert (rec.context_json or {}).get("notifiable") is False
+    finally:
+        database_module._db_manager_instance = prev
+
+
+@pytest.mark.asyncio
+async def test_recover_interrupted_tasks_with_completed_steps_marks_interrupted(db_manager: DatabaseManager):
+    """Tasks that made real progress (done > 0) are marked INTERRUPTED and resumable."""
+    import mj.persistence.database as database_module
+
+    prev = database_module._db_manager_instance
+    database_module._db_manager_instance = db_manager
+    try:
+        async with db_manager.session() as session:
+            await TaskRepository(session).upsert(
+                task_id="t_progress",
+                session_id="s",
+                user_request="test multi step",
+                status=TaskStatus.RUNNING.value,
+                steps_json=[{"step_id": "s1", "status": "COMPLETED"}, {"step_id": "s2", "status": "PENDING"}],
+            )
+
+        recovered = await task_store.recover_interrupted_tasks()
+        assert recovered >= 1
+
+        async with db_manager.session() as session:
+            rec = await TaskRepository(session).get("t_progress")
+            assert rec is not None
+            assert rec.status == "INTERRUPTED"
+    finally:
+        database_module._db_manager_instance = prev
+
+
+@pytest.mark.asyncio
+async def test_cancel_and_dismiss_task(db_manager: DatabaseManager):
+    """Explicitly cancelling or dismissing marks task CANCELLED and terminal."""
+    import mj.persistence.database as database_module
+
+    prev = database_module._db_manager_instance
+    database_module._db_manager_instance = db_manager
+    try:
+        async with db_manager.session() as session:
+            await TaskRepository(session).upsert(
+                task_id="t_cancel",
+                session_id="s",
+                user_request="test cancel",
+                status=TaskStatus.PAUSED.value,
+                steps_json=[],
+            )
+
+        cancelled = await task_store.cancel_task("t_cancel", reason="User stopped task.")
+        assert cancelled is True
+
+        async with db_manager.session() as session:
+            rec = await TaskRepository(session).get("t_cancel")
+            assert rec.status == "CANCELLED"
+            assert rec.summary == "User stopped task."
+            assert rec.completed_at is not None
+
+        dismissed = await task_store.dismiss_task("t_cancel")
+        assert dismissed is True
+    finally:
+        database_module._db_manager_instance = prev
+
+
+@pytest.mark.asyncio
+async def test_reset_task_for_retry(db_manager: DatabaseManager):
+    """Resetting a task for retry restores steps to PENDING and status to RUNNING."""
+    import mj.persistence.database as database_module
+
+    prev = database_module._db_manager_instance
+    database_module._db_manager_instance = db_manager
+    try:
+        async with db_manager.session() as session:
+            await TaskRepository(session).upsert(
+                task_id="t_retry",
+                session_id="s",
+                user_request="test retry",
+                status=TaskStatus.FAILED.value,
+                steps_json=[
+                    {"step_id": "s1", "status": "FAILED", "sequence": 0, "description": "Step 1"},
+                ],
+            )
+
+        task = await task_store.reset_task_for_retry("t_retry")
+        assert task is not None
+        assert task.steps[0].status == TaskStepStatus.PENDING
+
+        async with db_manager.session() as session:
+            rec = await TaskRepository(session).get("t_retry")
+            assert rec.status == "RUNNING"
+            assert rec.error_message is None
+            assert rec.steps_json[0]["status"] == "PENDING"
+    finally:
+        database_module._db_manager_instance = prev

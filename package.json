@@ -9,7 +9,8 @@
     "build:desktop": "pnpm --filter @mj/desktop build",
     "test:desktop": "pnpm --filter @mj/desktop test",
     "typecheck": "pnpm --recursive exec tsc --noEmit",
-    "tauri": "pnpm --filter @mj/desktop tauri"
+    "tauri": "pnpm --filter @mj/desktop tauri",
+    "test:e2e": "pnpm --filter @mj/desktop test:e2e"
   },
   "devDependencies": {
     "typescript": "~5.8.3"

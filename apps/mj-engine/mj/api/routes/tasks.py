@@ -12,11 +12,15 @@ from pydantic import BaseModel, Field
 from mj.agent.task_store import (
     RESUMABLE_STATUSES,
     StoredTaskUnreadableError,
+    cancel_task,
+    dismiss_task,
+    get_task_record,
     list_tasks,
     load_task,
     remaining_steps,
 )
 from mj.core.errors import InvalidRequestException, ResourceNotFoundException
+from mj.domain.enums import TaskStatus
 from mj.security.auth import require_auth
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(require_auth)])
@@ -96,8 +100,7 @@ async def get_tasks(
 @router.get("/tasks/{task_id}", response_model=TaskDetail)
 async def get_task(task_id: str) -> TaskDetail:
     """Return one stored task with its individual steps."""
-    records = await list_tasks(limit=200)
-    record = next((r for r in records if r.id == task_id), None)
+    record = await get_task_record(task_id)
     if record is None:
         raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
 
@@ -145,3 +148,62 @@ async def get_remaining_steps(task_id: str) -> dict:
         raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
     task, status = loaded
     return {"task_id": task_id, "status": status, "remaining_steps": remaining_steps(task)}
+
+
+class TaskActionResponse(BaseModel):
+    """Outcome of a task action (cancel, dismiss, retry)."""
+
+    task_id: str = Field(..., description="Task identifier")
+    status: str = Field(..., description="Task status after action")
+    summary: str = Field(default="", description="Human-readable outcome")
+
+
+@router.post("/tasks/{task_id}/cancel", response_model=TaskActionResponse)
+async def cancel_task_endpoint(task_id: str) -> TaskActionResponse:
+    """Explicitly cancel a task."""
+    record = await get_task_record(task_id)
+    if record is None:
+        raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
+
+    success = await cancel_task(task_id, reason="Task was cancelled by user.")
+    if not success:
+        raise InvalidRequestException(f"Failed to cancel task '{task_id}'.")
+    return TaskActionResponse(
+        task_id=task_id,
+        status=TaskStatus.CANCELLED.value,
+        summary="Task was cancelled by user.",
+    )
+
+
+@router.post("/tasks/{task_id}/dismiss", response_model=TaskActionResponse)
+async def dismiss_task_endpoint(task_id: str) -> TaskActionResponse:
+    """Dismiss a failed or paused task banner by marking it cancelled/terminal."""
+    record = await get_task_record(task_id)
+    if record is None:
+        raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
+
+    success = await dismiss_task(task_id)
+    if not success:
+        raise InvalidRequestException(f"Failed to dismiss task '{task_id}'.")
+    return TaskActionResponse(
+        task_id=task_id,
+        status=TaskStatus.CANCELLED.value,
+        summary="Task dismissed by user.",
+    )
+
+
+@router.post("/tasks/{task_id}/retry", response_model=TaskActionResponse)
+async def retry_task_endpoint(task_id: str) -> TaskActionResponse:
+    """Retry a failed or interrupted task from the beginning."""
+    record = await get_task_record(task_id)
+    if record is None:
+        raise ResourceNotFoundException(f"Task '{task_id}' was not found.")
+
+    from mj.agent.controller import get_default_agent_controller
+
+    result = await get_default_agent_controller().retry_task(task_id)
+    return TaskActionResponse(
+        task_id=task_id,
+        status=result.status.value,
+        summary=result.summary or "",
+    )

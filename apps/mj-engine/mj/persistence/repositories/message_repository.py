@@ -76,3 +76,11 @@ class MessageRepository:
         stmt = delete(Message).where(Message.id == id)
         result = await self.db.execute(stmt)
         return (result.rowcount or 0) > 0
+
+    async def delete_by_conversation(self, conversation_id: str) -> int:
+        """Delete all messages belonging to a conversation."""
+        stmt = delete(Message).where(Message.conversation_id == conversation_id)
+        result = await self.db.execute(stmt)
+        await self.db.flush()
+        return result.rowcount or 0
+

@@ -6,7 +6,9 @@ from mj.tools.system.brightness_control import (
     GetBrightnessTool,
     SetBrightnessTool,
 )
+from mj.tools.system.clear_chat import ClearChatTool
 from mj.tools.system.create_folder import CreateFolderTool
+
 from mj.tools.system.file_operations import (
     CopyFileTool,
     DeleteFileTool,
@@ -102,7 +104,9 @@ def get_default_tool_registry() -> ToolRegistry:
         reg.register(OpenSystemLocationTool())
         reg.register(OpenFileExplorerTool())
         reg.register(OpenLocationTool())
+        reg.register(ClearChatTool())
         reg.register(CreateFolderTool())
+
         reg.register(SearchFilesTool())
         reg.register(FindFilesTool())
         reg.register(VolumeControlTool())

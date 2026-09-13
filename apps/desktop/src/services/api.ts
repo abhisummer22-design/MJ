@@ -125,6 +125,21 @@ export class ApiClient {
   }
 
   /**
+   * Clear historical messages for a session from persistent database.
+   */
+  public async clearConversationHistory(
+    sessionId: string = "default-session"
+  ): Promise<{ session_id: string; deleted_count: number; status: string }> {
+    return this.request<{ session_id: string; deleted_count: number; status: string }>(
+      `/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        method: "DELETE",
+      }
+    );
+  }
+
+
+  /**
    * Send non-streaming chat message to MJ Engine and receive response.
    */
   public async sendChatMessage(content: string, sessionId: string = "default-session"): Promise<string> {
@@ -226,6 +241,27 @@ export class ApiClient {
    */
   public async resumeTask(taskId: string): Promise<{ task_id: string; status: string; summary: string }> {
     return this.request(`/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST" });
+  }
+
+  /**
+   * Cancel a task and mark it terminal.
+   */
+  public async cancelTask(taskId: string): Promise<{ task_id: string; status: string; summary: string }> {
+    return this.request(`/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" });
+  }
+
+  /**
+   * Dismiss a failed or paused task banner, persisting cancelled state in backend.
+   */
+  public async dismissTask(taskId: string): Promise<{ task_id: string; status: string; summary: string }> {
+    return this.request(`/tasks/${encodeURIComponent(taskId)}/dismiss`, { method: "POST" });
+  }
+
+  /**
+   * Retry a failed task from the beginning.
+   */
+  public async retryTask(taskId: string): Promise<{ task_id: string; status: string; summary: string }> {
+    return this.request(`/tasks/${encodeURIComponent(taskId)}/retry`, { method: "POST" });
   }
 
   /**

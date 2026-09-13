@@ -20,6 +20,7 @@ export function useWebSocket() {
     addConfirmation,
     removeConfirmation,
     setActiveAgentTask,
+    triggerTaskRefresh,
     isStreaming,
     isLoading,
   } = useChatStore();
@@ -93,6 +94,7 @@ export function useWebSocket() {
         case "AGENT_FAILED":
         case "AGENT_CANCELLED":
           setActiveAgentTask(null);
+          triggerTaskRefresh();
           break;
 
         case "ERROR":
@@ -113,6 +115,7 @@ export function useWebSocket() {
       addConfirmation,
       removeConfirmation,
       setActiveAgentTask,
+      triggerTaskRefresh,
       setLoading,
       setError,
     ]

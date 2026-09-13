@@ -13,9 +13,11 @@ interface AppShellProps {
   onOpenVoice: () => void;
   onOpenLogs: () => void;
   onOpenMemory: () => void;
+  onOpenOrbitalStudio?: () => void;
   wakeListening?: boolean;
+  voiceActive?: boolean;
   children: React.ReactNode;
-  footer: React.ReactNode;
+  footer?: React.ReactNode;
 }
 
 export const AppShell: React.FC<AppShellProps> = ({
@@ -28,7 +30,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenVoice,
   onOpenLogs,
   onOpenMemory,
+  onOpenOrbitalStudio,
   wakeListening = false,
+  voiceActive = false,
   children,
   footer,
 }) => {
@@ -53,10 +57,10 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
           <button
             type="button"
-            className="voice-open-btn"
+            className={`voice-open-btn ${voiceActive ? "active" : ""}`}
             onClick={onOpenVoice}
-            title="Start voice conversation"
-            aria-label="Start voice conversation"
+            title={voiceActive ? "End voice conversation" : "Start voice conversation"}
+            aria-label={voiceActive ? "End voice conversation" : "Start voice conversation"}
           >
             🎙
           </button>
@@ -80,6 +84,17 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
           <button
             type="button"
+            className="orbital-open-btn"
+            id="orbital-open-btn"
+            data-testid="orbital-open-btn"
+            onClick={onOpenOrbitalStudio}
+            title="Open Orbital Studio (3D Particle Simulator)"
+            aria-label="Open Orbital Studio"
+          >
+            🪐
+          </button>
+          <button
+            type="button"
             className="settings-open-btn"
             onClick={onOpenSettings}
             title="AI provider settings"
@@ -98,7 +113,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       <main className="app-content">{children}</main>
 
-      <footer className="app-footer">{footer}</footer>
+      {footer && <footer className="app-footer">{footer}</footer>}
     </div>
   );
 };

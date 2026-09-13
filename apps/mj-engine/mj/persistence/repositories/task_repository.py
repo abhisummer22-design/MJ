@@ -81,14 +81,28 @@ class TaskRepository:
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
-    async def mark_status(self, task_id: str, status: str, summary: str | None = None) -> bool:
+    async def mark_status(
+        self,
+        task_id: str,
+        status: str,
+        summary: str | None = None,
+        error_message: str | None = None,
+        completed_at: datetime | None = None,
+    ) -> bool:
         """Set the status of one task, leaving its plan untouched."""
         record = await self.get(task_id)
         if record is None:
             return False
-        record.status = status.upper().strip()
+        normalized_status = status.upper().strip()
+        record.status = normalized_status
         if summary is not None:
             record.summary = summary
+        if error_message is not None:
+            record.error_message = error_message
+        if completed_at is not None:
+            record.completed_at = completed_at
+        elif normalized_status in {"COMPLETED", "FAILED", "CANCELLED"} and record.completed_at is None:
+            record.completed_at = utc_now()
         record.updated_at = utc_now()
         await self.db.flush()
         return True

@@ -1,5 +1,6 @@
 """Chat API endpoint connecting desktop requests directly to AI provider with persistent history."""
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -15,11 +16,14 @@ from mj.core.errors import AIInvalidResponseException, InvalidRequestException
 from mj.core.session_logger import log_session_activity
 from mj.entities import get_entity_service
 from mj.nlp import get_nlp_service
+from mj.nlp.command_matcher import is_clear_chat_command
 from mj.persistence.database import get_db_manager
 from mj.security.auth import require_auth
 from mj.working_context import get_working_context_manager
 
+logger = logging.getLogger("mj.chat")
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_auth)])
+
 
 
 def get_current_settings(request: Request) -> Settings:
@@ -97,11 +101,34 @@ async def post_chat(
         conversation_context=conv_context,
     )
 
+    # 4.5. Intercept System / Local Commands (e.g. clear chat) before persistence and AI provider
+    if is_clear_chat_command(user_text):
+        db_manager = get_db_manager(settings)
+        try:
+            async with db_manager.session() as db:
+                from mj.persistence.service import PersistenceService
+
+                service = PersistenceService(db)
+                await service.clear_session_messages(session_id=session_id)
+        except Exception:
+            logger.exception("Failed to clear messages from database for session %s", session_id)
+
+        context_manager.clear_context(session_id)
+        working_context_manager.clear(session_id)
+
+        return ChatResponse(
+            message=ChatMessageResponse(role="assistant", content="Chat history cleared."),
+            model="system",
+            finish_reason="stop",
+            truncated=False,
+        )
+
     db_manager = get_db_manager(settings)
 
     # ==========================================
     # Transaction 1: Persist User Message, Fetch History & Long-Term Memory
     # ==========================================
+
     memory_context: list[dict] = []
     async with db_manager.session() as db:
         from mj.memory.manager import get_memory_manager

@@ -6,9 +6,11 @@ from typing import Final
 from mj.domain.enums import DecisionType
 from mj.domain.reasoning import ReasoningDecision
 from mj.entities.models import EntityType
+from mj.nlp.command_matcher import is_clear_chat_command
 from mj.reasoning.models import ReasoningInput
 from mj.reasoning.policy import is_unsafe_action
 from mj.reasoning.strategies import build_deterministic_decision
+
 
 # Multi-step conjunction and clause separators
 MULTI_STEP_SEPARATORS: Final[re.Pattern[str]] = re.compile(
@@ -192,7 +194,18 @@ class DeterministicAnalyzer:
                     summary="Local system settings control command detected.",
                 )
 
+        # 7.5. Chat Management / Clear History check
+        if is_clear_chat_command(lower):
+            return build_deterministic_decision(
+                decision_type=DecisionType.SYSTEM_TOOL,
+                reasoning_input=reasoning_input,
+                tools_required=["clear_chat"],
+                confidence=1.0,
+                summary="Chat history cleared.",
+            )
+
         # 8. Controlled File Operations (rename, copy, move, delete)
+
         for pat in FILE_OPERATIONS_PATTERNS:
             if pat.search(lower):
                 return build_deterministic_decision(
