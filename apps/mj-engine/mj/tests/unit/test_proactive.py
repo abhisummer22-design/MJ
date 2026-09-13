@@ -16,7 +16,12 @@ from mj.main import create_app
 from mj.persistence.database import DatabaseManager
 from mj.preferences import invalidate_cache, save_preferences
 from mj.proactive import Suggestion, SuggestionAction, SuggestionKind, collect_suggestions
-from mj.proactive.observers import DISK_WARNING_PERCENT, observe_resumable_tasks, observe_system_health
+from mj.proactive.observers import (
+    DISK_WARNING_PERCENT,
+    observe_failed_tasks,
+    observe_resumable_tasks,
+    observe_system_health,
+)
 from mj.proactive.service import DEFAULT_OBSERVERS
 
 
@@ -166,6 +171,109 @@ async def test_resumable_task_observer_reports_progress(db_manager: DatabaseMana
 @pytest.mark.asyncio
 async def test_resumable_task_observer_is_quiet_when_nothing_is_pending(db_manager: DatabaseManager):
     assert await observe_resumable_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_resumable_task_observer_ignores_zero_step_tasks(db_manager: DatabaseManager):
+    """Zero-step protection: tasks stopped at 0 of X steps must NOT be surfaced as resumable."""
+    from mj.domain.enums import TaskStatus
+    from mj.persistence.repositories.task_repository import TaskRepository
+
+    async with db_manager.session() as db:
+        await TaskRepository(db).upsert(
+            task_id="task_zero",
+            session_id="default-session",
+            user_request="system.open_application(Discord)",
+            status=TaskStatus.PAUSED.value,
+            steps_json=[{"status": "PENDING"}],
+        )
+
+    suggestions = await observe_resumable_tasks()
+    assert suggestions == []
+
+
+@pytest.mark.asyncio
+async def test_observe_failed_tasks_surfaces_failed_task(db_manager: DatabaseManager):
+    """Failed tasks are surfaced with RETRY_TASK and DISMISS_TASK actions."""
+    from mj.domain.enums import TaskStatus
+    from mj.persistence.repositories.task_repository import TaskRepository
+
+    async with db_manager.session() as db:
+        await TaskRepository(db).upsert(
+            task_id="task_fail",
+            session_id="default-session",
+            user_request="system.find_window(Rabbit)",
+            status=TaskStatus.FAILED.value,
+            steps_json=[{"status": "FAILED"}],
+            error_message="Window not found",
+        )
+
+    suggestions = await observe_failed_tasks()
+    assert len(suggestions) == 1
+    assert suggestions[0].kind == SuggestionKind.FAILED_TASK
+    assert suggestions[0].action == SuggestionAction.RETRY_TASK
+    assert suggestions[0].secondary_action == SuggestionAction.DISMISS_TASK
+    assert suggestions[0].action_target == "task_fail"
+
+
+@pytest.mark.asyncio
+async def test_observe_failed_tasks_ignores_stale_zero_step_interrupted_tasks(db_manager: DatabaseManager):
+    """Stale 0-step interrupted tasks (INTERRUPTED_BEFORE_FIRST_STEP) must never create notifications."""
+    from mj.domain.enums import TaskStatus
+    from mj.persistence.repositories.task_repository import TaskRepository
+
+    async with db_manager.session() as db:
+        await TaskRepository(db).upsert(
+            task_id="stale_voice_task",
+            session_id="default-session",
+            user_request="system.find_window(Discord)",
+            status=TaskStatus.FAILED.value,
+            summary="Interrupted before completing first step.",
+            error_message="INTERRUPTED_BEFORE_FIRST_STEP",
+            steps_json=[{"status": "PENDING"}],
+        )
+
+    suggestions = await observe_failed_tasks()
+    assert suggestions == []
+
+
+@pytest.mark.asyncio
+async def test_observe_failed_tasks_ignores_dismissed_or_non_notifiable_tasks(db_manager: DatabaseManager):
+    """Tasks explicitly dismissed or marked non-notifiable must never create notifications."""
+    from mj.domain.enums import TaskStatus
+    from mj.persistence.repositories.task_repository import TaskRepository
+
+    async with db_manager.session() as db:
+        await TaskRepository(db).upsert(
+            task_id="dismissed_task_1",
+            session_id="default-session",
+            user_request="some request",
+            status=TaskStatus.FAILED.value,
+            steps_json=[],
+            context_json={"dismissed": True},
+            error_message="SOME_ERROR",
+        )
+        await TaskRepository(db).upsert(
+            task_id="non_notifiable_task_2",
+            session_id="default-session",
+            user_request="some request 2",
+            status=TaskStatus.FAILED.value,
+            steps_json=[],
+            context_json={"notifiable": False},
+            error_message="SOME_ERROR",
+        )
+        await TaskRepository(db).upsert(
+            task_id="summary_dismissed_task_3",
+            session_id="default-session",
+            user_request="some request 3",
+            status=TaskStatus.FAILED.value,
+            steps_json=[],
+            summary="Task dismissed by user.",
+            error_message="SOME_ERROR",
+        )
+
+    suggestions = await observe_failed_tasks()
+    assert suggestions == []
 
 
 @pytest.mark.asyncio

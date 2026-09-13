@@ -14,6 +14,7 @@ class SuggestionKind(str, Enum):
     """What kind of observation produced a suggestion."""
 
     RESUMABLE_TASK = "resumable_task"
+    FAILED_TASK = "failed_task"
     SYSTEM_HEALTH = "system_health"
     PENDING_CONFIRMATION = "pending_confirmation"
 
@@ -27,6 +28,9 @@ class SuggestionAction(str, Enum):
 
     NONE = "none"
     RESUME_TASK = "resume_task"
+    RETRY_TASK = "retry_task"
+    CANCEL_TASK = "cancel_task"
+    DISMISS_TASK = "dismiss_task"
     REVIEW_CONFIRMATIONS = "review_confirmations"
 
 
@@ -52,4 +56,12 @@ class Suggestion(BaseModel):
     action_target: str | None = Field(
         default=None,
         description="Identifier the action applies to, such as a task id",
+    )
+    secondary_action: SuggestionAction | None = Field(
+        default=None,
+        description="Optional secondary action user may trigger (e.g. cancel for paused task, dismiss for failed task)",
+    )
+    status: str | None = Field(
+        default=None,
+        description="Underlying task status if applicable",
     )

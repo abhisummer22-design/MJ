@@ -1,0 +1,36 @@
+{
+  "project": "MJ",
+  "version": "1.0.0",
+  "ralphConfig": {
+    "executionBranchPrefix": "ralph/",
+    "maxConsecutiveFailures": 3,
+    "forbiddenPaths": [
+      "apps/mj-engine/mj/security/**",
+      "apps/mj-engine/mj/tools/system/**",
+      "apps/mj-engine/mj/persistence/models/**",
+      "apps/desktop/src-tauri/**"
+    ],
+    "allowedDomains": [
+      "apps/desktop/src/components/**",
+      "apps/desktop/src/utils/**",
+      "apps/mj-engine/mj/nlp/**",
+      "packages/shared-types/**"
+    ]
+  },
+  "stories": [
+    {
+      "id": "STORY-TEMPLATE-001",
+      "title": "Example Isolated Story (Template Only)",
+      "domain": "frontend_ui",
+      "scope": "apps/desktop/src/components/dashboard/",
+      "description": "Example story template. Autonomous execution is disabled by default.",
+      "acceptanceCriteria": [
+        "Component renders cleanly without console errors",
+        "Dedicated test file passes 100%"
+      ],
+      "verificationCommand": "pnpm --filter @mj/desktop test",
+      "status": "DRAFT",
+      "failures": 0
+    }
+  ]
+}

@@ -10,6 +10,8 @@
   min-height: 0;
   display: flex;
   padding: 1.25rem;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .dashboard-shell {
@@ -96,55 +98,136 @@
   position: relative;
   z-index: 2;
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.dashboard-hud {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
-  height: 46%;
-  min-height: 260px;
+  grid-template-columns: var(--chat-width, 380px) 6px minmax(350px, 1fr) 300px;
+  grid-template-rows: 1fr;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  width: 100%;
 }
 
-/* The chat that used to live behind the dashboard now lives inside it: same message
-   list and input flow, just scrolling in the space below the HUD instead of a
-   separate screen you had to close this one to reach. */
-.dashboard-chat {
-  flex: 1;
-  min-height: 0;
+/* Left Column: Chat messages and composer */
+.dashboard-chat-column {
+  grid-column: 1;
+  grid-row: 1;
   display: flex;
   flex-direction: column;
-  border-top: 1px solid #16324f;
+  min-height: 0;
+  height: 100%;
   background: rgba(3, 8, 18, 0.4);
+  border-right: none;
   overflow: hidden;
 }
 
-.dashboard-chat .chat-area {
-  flex: 1;
+/* Subtle resize boundary between Chat and Orb */
+.dashboard-resize-handle {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  width: 6px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+  background: transparent;
+  z-index: 10;
+  outline: none;
 }
 
+/* Subtle vertical divider line at boundary */
+.dashboard-resize-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 1px;
+  background: #16324f;
+  transition: background 150ms ease, box-shadow 150ms ease, width 150ms ease;
+}
+
+/* Hover state on boundary */
+.dashboard-resize-handle:hover::before {
+  background: #38bdf8;
+  width: 2px;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.45);
+}
+
+/* Dragging state on boundary */
+.dashboard-resize-handle.is-dragging::before {
+  background: #38bdf8;
+  width: 2px;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+}
+
+/* Keyboard focus state */
+.dashboard-resize-handle:focus-visible::before {
+  background: #38bdf8;
+  width: 2px;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+}
+
+.dashboard-chat-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dashboard-chat-body .chat-area {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem 1.15rem;
+}
+
+.dashboard-chat-input-wrapper {
+  padding: 0.75rem 1rem;
+  background: rgba(4, 10, 22, 0.85);
+  border-top: 1px solid #16324f;
+  flex-shrink: 0;
+}
+
+.dashboard-chat-input-wrapper .input-bar-container {
+  max-width: 100%;
+  margin: 0;
+  width: 100%;
+}
+
+/* Center Column: Orb / Assistant Visualization */
 .dashboard-stage {
+  grid-column: 3;
+  grid-row: 1;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
   min-height: 0;
+  height: 100%;
   border-right: 1px solid #16324f;
+  overflow: hidden;
 }
 
 .sphere-container {
   position: absolute;
   inset: 0;
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
 }
 
 .sphere-glow {
   position: absolute;
   inset: 0;
-  pointer-events: none;
+  pointer-events: none !important;
   transition: background 700ms ease;
 }
 
@@ -154,55 +237,18 @@
   width: 100%;
   height: 100%;
   display: block;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  outline: none;
 }
 
-/* Slowly counter-rotating arcs framing the sphere. Chrome, but it is what sells the
-   readout as live instrumentation. */
-.dashboard-ring {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.dashboard-ring-arc {
-  position: absolute;
-  border-radius: 50%;
-  border: 1px solid transparent;
-}
-
-.dashboard-ring-arc-outer {
-  width: min(60%, 380px);
-  aspect-ratio: 1;
-  border-top-color: rgba(56, 189, 248, 0.35);
-  border-right-color: rgba(56, 189, 248, 0.12);
-  animation: dashboard-spin 18s linear infinite;
-}
-
-.dashboard-ring-arc-inner {
-  width: min(46%, 290px);
-  aspect-ratio: 1;
-  border-bottom-color: rgba(167, 139, 250, 0.3);
-  border-left-color: rgba(167, 139, 250, 0.1);
-  animation: dashboard-spin 12s linear infinite reverse;
-}
-
-@keyframes dashboard-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dashboard-ring-arc {
-    animation: none;
-  }
+.sphere-canvas:active,
+.sphere-canvas.is-dragging,
+.sphere-container.is-dragging,
+.sphere-container.is-dragging .sphere-canvas {
+  cursor: grabbing !important;
 }
 
 .dashboard-state {
@@ -241,10 +287,24 @@
   color: #64748b;
 }
 
+.dashboard-stage-status,
+.dashboard-stage-status * {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none !important;
+}
+
+.dashboard-stage-status {
+  margin-bottom: 1.5rem;
+}
+
 .dashboard-state-caption {
   position: relative;
   z-index: 3;
-  margin: 0.5rem 0 1.4rem;
+  margin: 0.5rem 0 0;
   font-size: 0.76rem;
   color: #94a3b8;
   text-align: center;
@@ -252,6 +312,8 @@
 }
 
 .dashboard-readouts {
+  grid-column: 4;
+  grid-row: 1;
   position: relative;
   z-index: 2;
   padding: 1rem;
@@ -259,7 +321,12 @@
   flex-direction: column;
   gap: 0.75rem;
   overflow-y: auto;
+  overflow-x: hidden;
   background: rgba(3, 8, 18, 0.6);
+  height: 100%;
+  min-height: 0;
+  width: 300px;
+  box-sizing: border-box;
 }
 
 .dashboard-card {
@@ -452,16 +519,42 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 860px) {
-  .dashboard-hud {
+@media (max-width: 900px) {
+  .dashboard-body {
+    grid-template-columns: var(--chat-width, 320px) 6px minmax(350px, 1fr);
+  }
+
+  .dashboard-readouts {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .dashboard-body {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(200px, 1fr) auto;
-    height: auto;
+    grid-template-rows: 240px 1fr;
+  }
+
+  .dashboard-resize-handle {
+    display: none;
   }
 
   .dashboard-stage {
+    grid-column: 1;
+    grid-row: 1;
     border-right: none;
     border-bottom: 1px solid #16324f;
+    order: -1;
+  }
+
+  .dashboard-chat-column {
+    grid-column: 1;
+    grid-row: 2;
+    border-right: none;
+  }
+
+  .dashboard-readouts {
+    display: none;
   }
 }
 

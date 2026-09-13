@@ -176,3 +176,13 @@ class PersistenceService:
             ascending=ascending,
         )
         return active_conv, messages
+
+    async def clear_session_messages(self, session_id: str) -> int:
+        """Delete all messages across conversations for a session."""
+        convs = await self.conversations.list_by_session(session_id, limit=100)
+        total_deleted = 0
+        for conv in convs:
+            deleted = await self.messages.delete_by_conversation(conv.id)
+            total_deleted += deleted
+        return total_deleted
+

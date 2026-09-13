@@ -120,26 +120,151 @@ async def list_tasks(
 
 
 async def recover_interrupted_tasks() -> int:
-    """Mark tasks left mid-flight by a previous process as resumable.
+    """Reconcile tasks left mid-flight or interrupted across restarts.
 
-    Called once at startup. Without it those rows would stay RUNNING forever and never
-    be offered back to the user, which is the whole point of persisting them.
+    Tasks that stopped with 0 completed steps never made progress and should not be
+    presented as resumable unfinished tasks; they are marked FAILED with dismissed/non-notifiable
+    context so they do not repeatedly surface as active notifications.
+    Tasks that completed at least one step and still have pending work are marked INTERRUPTED
+    so the user can choose to resume them.
+    Also sweeps existing legacy INTERRUPTED and un-dismissed 0-step FAILED tasks.
     """
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from mj.persistence.database import get_db_manager
+
+        async with get_db_manager().session() as db:
+            repo = TaskRepository(db)
+            candidate_statuses = list(_IN_FLIGHT_STATUSES) + [
+                TaskStatus.INTERRUPTED.value,
+                TaskStatus.FAILED.value,
+            ]
+            candidates = await repo.list_by_statuses(candidate_statuses, limit=200)
+            reconciled = 0
+            now = datetime.now(UTC)
+            for record in candidates:
+                steps = record.steps_json or []
+                completed_count = sum(1 for s in steps if s.get("status") == "COMPLETED")
+                ctx = dict(record.context_json or {})
+
+                if record.status in list(_IN_FLIGHT_STATUSES) + [TaskStatus.INTERRUPTED.value]:
+                    if completed_count == 0:
+                        record.status = TaskStatus.FAILED.value
+                        record.summary = "Interrupted before completing first step."
+                        record.error_message = "INTERRUPTED_BEFORE_FIRST_STEP"
+                        ctx["dismissed"] = True
+                        ctx["notifiable"] = False
+                        record.context_json = ctx
+                        flag_modified(record, "context_json")
+                        record.completed_at = now
+                        record.updated_at = now
+                        reconciled += 1
+                    elif record.status in _IN_FLIGHT_STATUSES:
+                        record.status = TaskStatus.INTERRUPTED.value
+                        record.summary = "Interrupted when the engine stopped; can be resumed."
+                        record.updated_at = now
+                        reconciled += 1
+                elif record.status == TaskStatus.FAILED.value:
+                    if record.error_message == "INTERRUPTED_BEFORE_FIRST_STEP" and (
+                        not ctx.get("dismissed") or ctx.get("notifiable") is not False
+                    ):
+                        ctx["dismissed"] = True
+                        ctx["notifiable"] = False
+                        record.context_json = ctx
+                        flag_modified(record, "context_json")
+                        record.updated_at = now
+                        reconciled += 1
+            await db.flush()
+        if reconciled:
+            logger.info("Reconciled %d interrupted/in-flight task(s) after restart", reconciled)
+        return reconciled
+    except Exception:
+        logger.warning("Failed to recover interrupted tasks", exc_info=True)
+        return 0
+
+
+async def get_task_record(task_id: str) -> TaskRecord | None:
+    """Retrieve one raw task record by identifier."""
     try:
         from mj.persistence.database import get_db_manager
 
         async with get_db_manager().session() as db:
-            moved = await TaskRepository(db).mark_statuses_bulk(
-                from_statuses=list(_IN_FLIGHT_STATUSES),
-                to_status=TaskStatus.INTERRUPTED.value,
-                summary="Interrupted when the engine stopped; can be resumed.",
-            )
-        if moved:
-            logger.info("Marked %d interrupted task(s) as resumable after restart", moved)
-        return moved
+            repo = TaskRepository(db)
+            return await repo.get(task_id)
     except Exception:
-        logger.warning("Failed to recover interrupted tasks", exc_info=True)
-        return 0
+        logger.warning("Failed to get task record %s", task_id, exc_info=True)
+        return None
+
+
+async def cancel_task(task_id: str, reason: str = "Task was cancelled by user.") -> bool:
+    """Explicitly mark a task as CANCELLED with terminal timestamp."""
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from mj.persistence.database import get_db_manager
+
+        async with get_db_manager().session() as db:
+            repo = TaskRepository(db)
+            record = await repo.get(task_id)
+            if record is None:
+                return False
+            record.status = TaskStatus.CANCELLED.value
+            record.summary = reason
+            ctx = dict(record.context_json or {})
+            ctx["dismissed"] = True
+            ctx["notifiable"] = False
+            record.context_json = ctx
+            flag_modified(record, "context_json")
+            record.completed_at = datetime.now(UTC)
+            record.updated_at = datetime.now(UTC)
+            await db.flush()
+            return True
+    except Exception:
+        logger.warning("Failed to cancel task %s", task_id, exc_info=True)
+        return False
+
+
+async def dismiss_task(task_id: str) -> bool:
+    """Dismiss a failed or paused task by transitioning it to CANCELLED / terminal."""
+    return await cancel_task(task_id, reason="Task dismissed by user.")
+
+
+async def reset_task_for_retry(task_id: str) -> Task | None:
+    """Reset a failed or stopped task back to PENDING so it can be re-executed cleanly."""
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from mj.persistence.database import get_db_manager
+
+        async with get_db_manager().session() as db:
+            repo = TaskRepository(db)
+            record = await repo.get(task_id)
+            if record is None:
+                return None
+            steps = []
+            for s in (record.steps_json or []):
+                s_copy = dict(s)
+                s_copy["status"] = TaskStepStatus.PENDING.value
+                s_copy.pop("tool_result", None)
+                steps.append(s_copy)
+            record.steps_json = steps
+            flag_modified(record, "steps_json")
+            ctx = dict(record.context_json or {})
+            if "dismissed" in ctx:
+                ctx.pop("dismissed", None)
+                record.context_json = ctx
+                flag_modified(record, "context_json")
+            record.status = TaskStatus.RUNNING.value
+            record.summary = "Retrying task..."
+            record.error_message = None
+            record.completed_at = None
+            record.updated_at = datetime.now(UTC)
+            await db.flush()
+            return _to_domain(record)
+    except Exception:
+        logger.warning("Failed to reset task %s for retry", task_id, exc_info=True)
+        return None
 
 
 def remaining_steps(task: Task) -> int:
@@ -149,12 +274,18 @@ def remaining_steps(task: Task) -> int:
 
 def _to_domain(record: TaskRecord) -> Task:
     """Rebuild the domain Task from its stored row."""
+    steps = []
+    for s in (record.steps_json or []):
+        s_copy = dict(s)
+        if not s_copy.get("task_id"):
+            s_copy["task_id"] = record.id
+        steps.append(s_copy)
     payload: dict[str, Any] = {
         "task_id": record.id,
         "session_id": record.session_id,
         "conversation_id": record.conversation_id,
         "user_request": record.user_request,
-        "steps": record.steps_json or [],
+        "steps": steps,
         "current_step_id": record.current_step_id,
         "context": record.context_json or {},
     }

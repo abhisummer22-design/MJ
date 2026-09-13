@@ -145,3 +145,41 @@ def test_tasks_endpoints_require_auth():
 
     with TestClient(app) as unauthenticated:
         assert unauthenticated.get("/tasks").status_code == 401
+        assert unauthenticated.post("/tasks/t1/cancel").status_code == 401
+        assert unauthenticated.post("/tasks/t1/dismiss").status_code == 401
+        assert unauthenticated.post("/tasks/t1/retry").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_cancel_task_endpoint(client: TestClient):
+    await _seed("task_to_cancel", TaskStatus.PAUSED.value, [STEP_DONE, STEP_PENDING])
+
+    res = client.post("/tasks/task_to_cancel/cancel")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["task_id"] == "task_to_cancel"
+    assert data["status"] == "CANCELLED"
+
+    detail = client.get("/tasks/task_to_cancel").json()
+    assert detail["status"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_dismiss_task_endpoint(client: TestClient):
+    await _seed("task_to_dismiss", TaskStatus.FAILED.value, [STEP_DONE])
+
+    res = client.post("/tasks/task_to_dismiss/dismiss")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["task_id"] == "task_to_dismiss"
+    assert data["status"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_retry_task_endpoint(client: TestClient):
+    await _seed("task_to_retry", TaskStatus.FAILED.value, [STEP_PENDING])
+
+    res = client.post("/tasks/task_to_retry/retry")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["task_id"] == "task_to_retry"

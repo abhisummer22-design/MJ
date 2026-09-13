@@ -14,8 +14,10 @@ from mj.agent.policy import AgentPolicyConfig
 from mj.agent.task_store import (
     RESUMABLE_STATUSES,
     StoredTaskUnreadableError,
+    cancel_task as store_cancel_task,
     load_task,
     remaining_steps,
+    reset_task_for_retry,
     save_task,
 )
 from mj.context import ContextManager
@@ -29,8 +31,10 @@ from mj.execution.dispatcher import ToolDispatcher
 from mj.execution.models import ExecutionContext
 from mj.execution.orchestrator import ActionOrchestrator
 from mj.memory.manager import MemoryManager
+from mj.nlp.command_matcher import is_clear_chat_command
 from mj.nlp.service import NLPService
 from mj.reasoning.engine import ReasoningEngine
+
 from mj.reasoning.models import ReasoningInput
 from mj.recovery.engine import RecoveryEngine
 from mj.security.evaluator import PermissionEngine
@@ -171,6 +175,44 @@ class AgentController:
             {"agent_run_id": run_id, "task_id": task_id, "remaining_steps": pending},
         )
         return await self.loop.run_task(task, state, exec_context)
+
+    async def retry_task(self, task_id: str, request_id: str | None = None) -> AgentResult:
+        """Retry a failed or interrupted task from the beginning."""
+        task = await reset_task_for_retry(task_id)
+        if task is None:
+            return AgentResult(
+                status=AgentStatus.FAILED,
+                task_id=task_id,
+                summary=f"No stored task found with id '{task_id}'.",
+                error="TASK_NOT_FOUND",
+            )
+
+        run_id = f"run_{uuid.uuid4().hex[:8]}"
+        req_id = request_id or f"req_{uuid.uuid4().hex[:8]}"
+        state = AgentState(
+            agent_run_id=run_id,
+            request_id=req_id,
+            session_id=task.session_id,
+            conversation_id=task.conversation_id,
+            user_request=task.user_request,
+            status=AgentStatus.EXECUTING,
+        )
+        exec_context = ExecutionContext(
+            request_id=req_id,
+            session_id=task.session_id,
+            conversation_id=task.conversation_id,
+            task_id=task.task_id,
+        )
+
+        await emit_agent_event(
+            "AGENT_RETRIED",
+            {"agent_run_id": run_id, "task_id": task_id, "total_steps": len(task.steps)},
+        )
+        return await self.loop.run_task(task, state, exec_context)
+
+    async def cancel_task(self, task_id: str, reason: str = "Task was cancelled by user.") -> bool:
+        """Cancel a task and mark it terminal."""
+        return await store_cancel_task(task_id, reason=reason)
 
     async def handle_user_request(
         self,
@@ -461,8 +503,13 @@ class AgentController:
 
     def _resolve_tool_and_args(self, route, resolved_req, text: str) -> tuple[str | None, dict[str, Any]]:
         """Map RouteDecision and extracted entities into registered tool call specification."""
+        # -1. Clear Chat / Conversation History
+        if is_clear_chat_command(text):
+            return "system.clear_chat", {}
+
         # 0. Web Search (Phase 2.15)
         if (
+
             route.target_capability == TargetCapability.WEB_SEARCH
             or route.route_type == RouteType.WEB_SEARCH
             or (hasattr(route, "source_decision") and route.source_decision == DecisionType.WEB_SEARCH)

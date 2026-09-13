@@ -93,8 +93,10 @@ export interface Suggestion {
   title: string;
   detail: string;
   severity: "info" | "warning";
-  action: "none" | "resume_task" | "review_confirmations";
+  action: "none" | "resume_task" | "retry_task" | "cancel_task" | "dismiss_task" | "review_confirmations" | string;
   action_target: string | null;
+  secondary_action?: string | null;
+  status?: string | null;
 }
 
 export interface SuggestionsResponse {

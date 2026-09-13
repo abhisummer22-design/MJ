@@ -16,7 +16,10 @@ import { TaskProgress } from "./components/task/TaskProgress";
 import { MemoryPanel } from "./components/memory/MemoryPanel";
 import { DashboardPanel } from "./components/dashboard/DashboardPanel";
 import { PanelErrorBoundary } from "./components/common/PanelErrorBoundary";
+import { OrbitalSimulatorView } from "./components/simulator/OrbitalSimulatorView";
+import { detectLocalCommand } from "./utils/commandRouter";
 import "./App.css";
+
 
 export function App() {
   const { connectionStatus, backendInfo, lastError, checkStatus } = useBackendStatus();
@@ -25,6 +28,7 @@ export function App() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [orbitalStudioOpen, setOrbitalStudioOpen] = useState(false);
   // Hearing the wake word opens the voice panel; it never starts talking on its own.
   const { listening: wakeListening } = useWakeWord(() => setVoiceOpen(true));
 
@@ -33,6 +37,9 @@ export function App() {
   const pendingConfirmations = useChatStore((s) => s.pendingConfirmations);
   const setPendingConfirmations = useChatStore((s) => s.setPendingConfirmations);
   const setError = useChatStore((s) => s.setError);
+  const clearMessages = useChatStore((s) => s.clearMessages);
+  const triggerTaskRefresh = useChatStore((s) => s.triggerTaskRefresh);
+  const addMessage = useChatStore((s) => s.addMessage);
 
   const hasLoadedHistory = useRef(false);
 
@@ -61,10 +68,29 @@ export function App() {
     }
   }, [connectionStatus, loadMessages, setPendingConfirmations]);
 
-  const handleSendMessage = (content: string) => {
-    if (!content.trim() || isLoading || isStreaming) return;
-    sendStreamingMessage(content);
+  const handleSendMessage = async (content: string) => {
+    const trimmed = content.trim();
+    if (!trimmed || isLoading || isStreaming) return;
+
+    // 1. Intercept system and local commands before AI provider
+    const localCommand = detectLocalCommand(trimmed);
+    if (localCommand === "CLEAR_CHAT") {
+      try {
+        setError(null);
+        await api.clearConversationHistory("default-session");
+        clearMessages();
+        addMessage("assistant", "Chat history cleared.");
+        triggerTaskRefresh();
+      } catch {
+        setError("Unable to clear chat history.");
+      }
+      return;
+    }
+
+    // 2. Standard message forwarding to streaming AI pipeline
+    sendStreamingMessage(trimmed);
   };
+
 
   const handleDismissError = () => {
     setError(null);
@@ -81,32 +107,39 @@ export function App() {
         onRefreshStatus={checkStatus}
         onDismissError={handleDismissError}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenVoice={() => setVoiceOpen(true)}
+        onOpenVoice={() => setVoiceOpen((prev) => !prev)}
         onOpenLogs={() => setLogsOpen(true)}
         onOpenMemory={() => setMemoryOpen(true)}
+        onOpenOrbitalStudio={() => setOrbitalStudioOpen(true)}
         wakeListening={wakeListening}
-        footer={
-          <InputBar
-            onSendMessage={handleSendMessage}
-            onInterrupt={interrupt}
-            disabled={connectionStatus === "DISCONNECTED"}
-            isLoading={isBusy}
-            placeholder={
-              connectionStatus === "DISCONNECTED"
-                ? "Backend engine offline. Start mj-engine to chat..."
-                : isBusy
-                ? "MJ is responding in real-time..."
-                : "Type a message to MJ..."
-            }
-          />
-        }
+        voiceActive={voiceOpen}
       >
         {/* The dashboard is the app's one screen now, not a panel over the chat: the
             chat renders inside it (as children) instead of behind it, so there is
             nothing left to close back to. A panel that throws while rendering would
             otherwise show nothing at all, which looks exactly like a broken screen. */}
         <PanelErrorBoundary label="The activity dashboard could not open">
-          <DashboardPanel>
+          <DashboardPanel
+            chatInput={
+              voiceOpen ? (
+                <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+              ) : (
+                <InputBar
+                  onSendMessage={handleSendMessage}
+                  onInterrupt={interrupt}
+                  disabled={connectionStatus === "DISCONNECTED"}
+                  isLoading={isBusy}
+                  placeholder={
+                    connectionStatus === "DISCONNECTED"
+                      ? "Backend engine offline. Start mj-engine to chat..."
+                      : isBusy
+                      ? "MJ is responding in real-time..."
+                      : "Type a message to MJ..."
+                  }
+                />
+              )
+            }
+          >
             <SuggestionsStrip />
             <TaskProgress />
             <ChatArea messages={messages} isLoading={isLoading && !isStreaming} />
@@ -115,9 +148,11 @@ export function App() {
       </AppShell>
       <ConfirmationModal confirmations={pendingConfirmations} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <VoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} />
       <LogsPanel open={logsOpen} onClose={() => setLogsOpen(false)} />
       <MemoryPanel open={memoryOpen} onClose={() => setMemoryOpen(false)} />
+      {orbitalStudioOpen && (
+        <OrbitalSimulatorView onClose={() => setOrbitalStudioOpen(false)} />
+      )}
     </>
   );
 }

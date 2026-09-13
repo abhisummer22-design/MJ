@@ -255,6 +255,16 @@ class WindowControlArgs(BaseModel):
                 data["target"] = data["window_target"]
             elif "window_name" in data and data["window_name"] is not None:
                 data["target"] = data["window_name"]
+            elif "executable_name" in data and data["executable_name"] is not None:
+                data["target"] = data["executable_name"]
+            elif "executable" in data and data["executable"] is not None:
+                data["target"] = data["executable"]
+            elif "process_name" in data and data["process_name"] is not None:
+                data["target"] = data["process_name"]
+            elif "process" in data and data["process"] is not None:
+                data["target"] = data["process"]
+            elif "application_name" in data and data["application_name"] is not None:
+                data["target"] = data["application_name"]
             elif "app_name" in data and data["app_name"] is not None:
                 data["target"] = data["app_name"]
             elif "application" in data and data["application"] is not None:
@@ -265,6 +275,13 @@ class WindowControlArgs(BaseModel):
                 data["target"] = data["query"]
             elif "q" in data and data["q"] is not None:
                 data["target"] = data["q"]
+
+        # Normalize process_name aliases
+        if "process_name" not in data or data["process_name"] is None:
+            if "executable_name" in data and data["executable_name"] is not None:
+                data["process_name"] = data["executable_name"]
+            elif "executable" in data and data["executable"] is not None:
+                data["process_name"] = data["executable"]
 
         # Handle explicit handle / hwnd
         h_val = data.get("handle") or data.get("hwnd")

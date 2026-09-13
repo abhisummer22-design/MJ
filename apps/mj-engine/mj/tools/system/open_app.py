@@ -45,8 +45,9 @@ class OpenApplicationTool(BaseTool):
         query = arguments.get("query")
         app_id = arguments.get("application_id")
         app_legacy = arguments.get("application")
+        app_name = arguments.get("application_name") or arguments.get("name") or arguments.get("app_name")
 
-        target_query = query or app_legacy
+        target_query = query or app_legacy or app_name
 
         if not target_query and not app_id:
             raise ToolArgumentInvalidError(self.name, "Application query or application_id must be provided.")

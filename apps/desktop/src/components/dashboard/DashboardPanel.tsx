@@ -2,12 +2,15 @@ import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { ACTIVITY_PROFILES } from "../sphere/activityProfiles";
 import { useMJActivity } from "../../hooks/useMJActivity";
 import { useChatStore } from "../../state/chatStore";
+import { useOrbitalStore } from "../../state/orbitalStore";
+import { useDashboardResize } from "../../hooks/useDashboardResize";
 import { PanelErrorBoundary } from "../common/PanelErrorBoundary";
 import { MemorySnippetsCard } from "./MemorySnippetsCard";
 import "./dashboard.css";
 
 interface DashboardPanelProps {
   children?: React.ReactNode;
+  chatInput?: React.ReactNode;
 }
 
 /**
@@ -41,10 +44,19 @@ function formatUptime(startedAt: number): string {
  * button, and the chat itself (passed in as `children`) renders inside it rather than
  * behind it, so there is nothing separate left to reveal or hide.
  */
-export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children }) => {
+export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatInput }) => {
   const { activity, reason, taskLabel, taskProgress, pendingConfirmations, messageCount } = useMJActivity();
   const backendInfo = useChatStore((s) => s.backendInfo);
   const lastError = useChatStore((s) => s.lastError);
+  const orbitalConfig = useOrbitalStore((s) => s.config);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const {
+    chatWidth,
+    isDragging,
+    limits,
+    handlePointerDown,
+    handleKeyDown,
+  } = useDashboardResize(bodyRef);
 
   const [history, setHistory] = useState<string[]>([]);
   const [uptime, setUptime] = useState("00:00:00");
@@ -77,9 +89,42 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children }) => {
           </div>
         </header>
 
-        <div className="dashboard-body">
-          <div className="dashboard-hud">
-          <div className="dashboard-stage">
+        <div
+          ref={bodyRef}
+          className="dashboard-body"
+          style={{ "--chat-width": `${chatWidth}px` } as React.CSSProperties}
+        >
+          {/* LEFT COLUMN: Chat & Input */}
+          <div className="dashboard-chat-column dashboard-chat">
+            <div className="dashboard-chat-body">{children}</div>
+            {chatInput && <div className="dashboard-chat-input-wrapper">{chatInput}</div>}
+          </div>
+
+          {/* RESIZE BOUNDARY: Chat <-> Orb */}
+          <div
+            className={`dashboard-resize-handle ${isDragging ? "is-dragging" : ""}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Chat panel"
+            aria-valuenow={Math.round(chatWidth)}
+            aria-valuemin={limits.min}
+            aria-valuemax={Math.round(limits.max)}
+            tabIndex={0}
+            onPointerDown={handlePointerDown}
+            onKeyDown={handleKeyDown}
+            data-testid="dashboard-resize-handle"
+          />
+
+          {/* CENTER COLUMN: Orb / Assistant Visualization */}
+          <div
+            className="dashboard-stage"
+            data-testid="dashboard-stage"
+            data-shape={orbitalConfig.shapeMorph}
+            data-theme={orbitalConfig.colorTheme}
+            data-radius={orbitalConfig.radius}
+            data-starfield={orbitalConfig.backgroundStarfield !== false ? "true" : "false"}
+            data-interaction={orbitalConfig.interactionMode}
+          >
             {/* The sphere is the decorative half of this screen; the readouts carry the
                 same state. If it cannot load - the chunk fails, or the machine has no
                 WebGL - say so in its place and keep the panel usable, rather than letting
@@ -97,22 +142,21 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children }) => {
               )}
             >
               <Suspense fallback={<div className="sphere-container" aria-hidden="true" />}>
-                <ParticleSphere activity={activity} active />
+                <ParticleSphere activity={activity} active config={orbitalConfig} />
               </Suspense>
             </PanelErrorBoundary>
 
-            <div className="dashboard-ring" aria-hidden="true">
-              <span className="dashboard-ring-arc dashboard-ring-arc-outer" />
-              <span className="dashboard-ring-arc dashboard-ring-arc-inner" />
-            </div>
 
-            <div className={`dashboard-state dashboard-state-${activity}`} role="status" aria-live="polite">
-              <span className="dashboard-state-dot" />
-              <span className="dashboard-state-label">{profile.label}</span>
+            <div className="dashboard-stage-status">
+              <div className={`dashboard-state dashboard-state-${activity}`} role="status" aria-live="polite">
+                <span className="dashboard-state-dot" />
+                <span className="dashboard-state-label">{profile.label}</span>
+              </div>
+              <p className="dashboard-state-caption">{reason}</p>
             </div>
-            <p className="dashboard-state-caption">{reason}</p>
           </div>
 
+          {/* RIGHT COLUMN: State, Work, Memory, Timeline */}
           <aside className="dashboard-readouts">
             <section className="dashboard-card">
               <h3 className="dashboard-card-title">STATE</h3>
@@ -193,9 +237,6 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children }) => {
               </section>
             )}
           </aside>
-        </div>
-
-        <div className="dashboard-chat">{children}</div>
         </div>
       </div>
     </div>

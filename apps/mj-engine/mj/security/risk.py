@@ -61,6 +61,15 @@ DEFAULT_TOOL_POLICIES: Final[dict[str, ToolPolicy]] = {
         description="Create folder on local disk",
         policy_id="sys_create_folder_policy",
     ),
+    "system.clear_chat": ToolPolicy(
+        tool_name="system.clear_chat",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=False,
+        description="Clear conversation messages and history for the active session",
+        policy_id="sys_clear_chat_policy",
+    ),
+
     "system.search_files": ToolPolicy(
         tool_name="system.search_files",
         risk_level=RiskLevel.LOW,
