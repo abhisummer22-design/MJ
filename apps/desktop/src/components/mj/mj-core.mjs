@@ -1,0 +1,854 @@
+/*!
+ * MJ Voice Core: a particle "voice entity" for the MJ dashboard.
+ *
+ *   const mj = MJCore.mount(document.getElementById('mj'), { controls: false });
+ *   mj.setState('listening');            // 'auto' | 'idle' | 'listening' | 'thinking' | 'speaking'
+ *   mj.attachInput(micStream);           // MediaStream or AudioNode: user voice
+ *   mj.attachOutput(ttsGainNode);        // AudioNode, MediaStream or <audio>: MJ's voice
+ *
+ * See README.md for the full API.
+ */
+(function (root) {
+  'use strict';
+
+  // ------------------------------------------------------------------ config
+  const FACTORY = {
+    // shape
+    headW: 108, headH: 135, headY: 300, neckW: 46, neckLen: 47, shoulderW: 346, shoulderCurve: 170,
+    lineGap: 6, fuzz: 1, wingH: 1, bolts: 1,
+    // glow
+    coreSize: 1, coreBright: 1, corePulse: 1, coreWhite: 1, boltGlow: 1, bloom: 1,
+    // color
+    bodyColor: '#3aa8ff', rimColor: '#d9f2ff', coreColor: '#ff9a2e', veinColor: '#ffb347',
+    sparkColor: '#ffc266', boltColor: '#ff9a2e', wingColor: '#bfe6ff', bgColor: '#030814',
+    // behavior + voice
+    idleScatter: 1, assembleSpeed: 1, sensitivity: 1.4
+  };
+
+  const SCHEMA = [
+    { sec: 'SHAPE' },
+    { k: 'headW', label: 'Head width', min: 70, max: 150, step: 1, shape: 1 },
+    { k: 'headH', label: 'Head height', min: 90, max: 185, step: 1, shape: 1 },
+    { k: 'headY', label: 'Head position', min: 220, max: 360, step: 1, shape: 1 },
+    { k: 'neckW', label: 'Neck width', min: 24, max: 80, step: 1, shape: 1 },
+    { k: 'neckLen', label: 'Neck length', min: 0, max: 120, step: 1, shape: 1 },
+    { k: 'shoulderW', label: 'Shoulder width', min: 180, max: 480, step: 1, shape: 1 },
+    { k: 'shoulderCurve', label: 'Shoulder slope', min: 70, max: 280, step: 1, shape: 1 },
+    { k: 'lineGap', label: 'Line spacing', min: 4, max: 10, step: 0.5, shape: 1 },
+    { k: 'fuzz', label: 'Particle aura', min: 0, max: 2, step: 0.1, shape: 1 },
+    { k: 'wingH', label: 'Wings height', min: 0, max: 1.5, step: 0.05, shape: 1 },
+    { k: 'bolts', label: 'Wing lightning', min: 0, max: 2, step: 0.1 },
+    { presets: 1 },
+    { sec: 'GLOW' },
+    { k: 'coreSize', label: 'Face glow size', min: 0.3, max: 2, step: 0.05 },
+    { k: 'coreBright', label: 'Face glow brightness', min: 0, max: 2, step: 0.05 },
+    { k: 'corePulse', label: 'Face glow pulse', min: 0, max: 3, step: 0.1 },
+    { k: 'coreWhite', label: 'Hot white center', min: 0, max: 1.5, step: 0.05 },
+    { k: 'boltGlow', label: 'Lightning glow', min: 0, max: 3, step: 0.1 },
+    { k: 'bloom', label: 'Overall bloom', min: 0, max: 2, step: 0.05 },
+    { sec: 'COLOR' },
+    { k: 'bodyColor', label: 'Body glow', color: 1 },
+    { k: 'rimColor', label: 'Outline', color: 1 },
+    { k: 'coreColor', label: 'Face core', color: 1 },
+    { k: 'veinColor', label: 'Veins', color: 1 },
+    { k: 'wingColor', label: 'Wing ridges', color: 1 },
+    { k: 'sparkColor', label: 'Sparkles', color: 1 },
+    { k: 'boltColor', label: 'Wing lightning', color: 1 },
+    { k: 'bgColor', label: 'Background', color: 1 },
+    { themes: 1 },
+    { sec: 'BEHAVIOR' },
+    { k: 'idleScatter', label: 'Scatter when idle', min: 0, max: 1, step: 0.05 },
+    { k: 'assembleSpeed', label: 'Assemble speed', min: 0.3, max: 2.5, step: 0.1 },
+    { sec: 'VOICE' },
+    { k: 'sensitivity', label: 'Mic sensitivity', min: 0.5, max: 3, step: 0.1 }
+  ];
+  const SHAPE_KEYS = SCHEMA.filter((s) => s.shape).map((s) => s.k);
+  const COLOR_KEYS = SCHEMA.filter((s) => s.color).map((s) => s.k);
+
+  const SHAPE_PRESETS = {
+    Default: {},
+    Slim: { headW: 92, headH: 140, neckW: 34, neckLen: 60, shoulderW: 250, shoulderCurve: 210 },
+    Broad: { headW: 120, headH: 130, neckW: 60, neckLen: 30, shoulderW: 440, shoulderCurve: 140 },
+    Tall: { headH: 165, headY: 270, neckLen: 70, shoulderW: 320, shoulderCurve: 200 }
+  };
+  const THEMES = {
+    Ice: {},
+    Ember: { bodyColor: '#ff6a3a', rimColor: '#ffe0c8', coreColor: '#ffd84a', veinColor: '#ffe9a0', wingColor: '#ffb08a', sparkColor: '#fff2a8', boltColor: '#ffe066', bgColor: '#120505' },
+    Jade: { bodyColor: '#2fd6b0', rimColor: '#d6fff4', coreColor: '#b6ff6a', veinColor: '#e3ff9e', wingColor: '#a6f5e2', sparkColor: '#f4ff9e', boltColor: '#d4ff6a', bgColor: '#021210' },
+    Violet: { bodyColor: '#9a6bff', rimColor: '#eadfff', coreColor: '#ff5ea8', veinColor: '#ffa6d6', wingColor: '#cdb8ff', sparkColor: '#ffc2e6', boltColor: '#ff7ac8', bgColor: '#08041a' }
+  };
+  const PHASES = ['idle', 'listening', 'thinking', 'speaking'];
+  const LABELS = { idle: 'STANDBY', listening: 'LISTENING', thinking: 'THINKING', speaking: 'SPEAKING' };
+
+  function cleanCfg(data) {
+    const next = {};
+    if (!data || typeof data !== 'object') return next;
+    for (const k in FACTORY) {
+      if (!(k in data)) continue;
+      if (typeof FACTORY[k] === 'number' && typeof data[k] === 'number' && isFinite(data[k])) next[k] = data[k];
+      else if (typeof FACTORY[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(data[k])) next[k] = data[k].toLowerCase();
+    }
+    return next;
+  }
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  // Frame-rate independent easing toward a target (same feel at 30, 60 or 144 fps)
+  const ease = (cur, target, rate, dt) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+  const rgbaCache = new Map();
+  function rgba(hex, a) {
+    let n = rgbaCache.get(hex);
+    if (n === undefined) { n = parseInt(hex.slice(1, 7), 16); rgbaCache.set(hex, n); }
+    return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' + (n & 255) + ',' + clamp01(a).toFixed(3) + ')';
+  }
+
+  // ------------------------------------------------------------------ engine
+  class Engine {
+    constructor(opts, cfg) {
+      this.opts = opts;
+      this.cfg = cfg;
+      this.mode = 'auto'; this.phase = 'idle'; this.intensity = 'LOW';
+      this.lvl = 0; this.inLvl = 0; this.outLvl = 0; this.E = 0.1; this.th = 0;
+      this.A = 1 - cfg.idleScatter;
+      this.spec = new Float32Array(40);
+      this.inMan = { v: 0, at: -1e9 }; this.outMan = { v: 0, at: -1e9 };
+      this.auto = { p: 'idle', until: 0, start: 0, last: 0, lastOut: -1e9 };
+      this.q = opts.quality === 'low' ? 2 : opts.quality === 'medium' ? 1 : 0;
+      this.autoQ = !opts.quality || opts.quality === 'auto';
+      this.cost = 4; this.qTimer = 0;
+      this.po = 0; this.poT = 0;
+      this.listeners = {};
+      this.needsBuild = true; this.visible = true; this.running = false;
+    }
+
+    on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || new Set()).add(fn); return () => this.listeners[ev].delete(fn); }
+    emit(ev, data) { const s = this.listeners[ev]; if (s) s.forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); }
+
+    // ---- audio
+    ensureAC() {
+      if (!this.ac) { const AC = window.AudioContext || window.webkitAudioContext; this.ac = new AC(); }
+      if (this.ac.state === 'suspended') this.ac.resume().catch(() => {});
+      return this.ac;
+    }
+    tap(node) {
+      const an = node.context.createAnalyser();
+      an.fftSize = 1024; an.smoothingTimeConstant = 0.6;
+      node.connect(an);
+      return { an, node, td: new Float32Array(an.fftSize), fd: new Uint8Array(an.frequencyBinCount) };
+    }
+    toNode(src, isOutput) {
+      if (typeof MediaStream !== 'undefined' && src instanceof MediaStream) return this.ensureAC().createMediaStreamSource(src);
+      if (isOutput && typeof HTMLMediaElement !== 'undefined' && src instanceof HTMLMediaElement) {
+        const ac = this.ensureAC();
+        if (!src.__mjcNode) { src.__mjcNode = ac.createMediaElementSource(src); src.__mjcNode.connect(ac.destination); }
+        return src.__mjcNode;
+      }
+      if (src && src.context && typeof src.connect === 'function') return src;
+      throw new TypeError('MJCore: expected a MediaStream, AudioNode' + (isOutput ? ' or <audio>/<video> element' : ''));
+    }
+    attachInput(src) { this.detachInput(); this.inTap = this.tap(this.toNode(src, false)); return () => this.detachInput(); }
+    detachInput() { if (this.inTap) { try { this.inTap.node.disconnect(this.inTap.an); } catch (e) {} this.inTap = null; } }
+    attachOutput(src) { this.detachOutput(); this.outTap = this.tap(this.toNode(src, true)); return () => this.detachOutput(); }
+    detachOutput() { if (this.outTap) { try { this.outTap.node.disconnect(this.outTap.an); } catch (e) {} this.outTap = null; } }
+    async useMicrophone() {
+      if (this.micStream) return;
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      this.micStream = s; this.attachInput(s);
+    }
+    stopMicrophone() {
+      if (this.micStream) { this.micStream.getTracks().forEach((tr) => tr.stop()); this.micStream = null; }
+      this.detachInput();
+    }
+    readTap(tap) {
+      tap.an.getFloatTimeDomainData(tap.td);
+      let s = 0; const td = tap.td;
+      for (let i = 0; i < td.length; i++) s += td[i] * td[i];
+      tap.an.getByteFrequencyData(tap.fd);
+      return Math.sqrt(s / td.length);
+    }
+
+    // ---- geometry
+    build() {
+      const C = this.cfg;
+      let seed = 7;
+      const R = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+      const W = 1280, H = 800, CX = 640;
+      const HY = C.headY, RY = C.headH, RX = C.headW, NW = C.neckW, SW = Math.max(C.shoulderW, NW + 20), SC = C.shoulderCurve;
+      const shY = HY + RY * 0.85 + C.neckLen;
+      const halfW = (y) => {
+        let h = 0; const t = (y - HY) / RY;
+        if (t > -1 && t < 0.95) { let k = Math.sqrt(1 - t * t) * RX; if (t > 0.25) k *= 1 - 0.22 * ((t - 0.25) / 0.7); h = k; }
+        let b = 0;
+        if (y > HY + RY * 0.55) {
+          if (y < shY) b = NW;
+          else { const s = Math.min(1, (y - shY) / SC); const e = s * s * (3 - 2 * s); b = NW + (SW - NW) * e + Math.max(0, y - (shY + SC)) * 0.15; }
+        }
+        return Math.max(h, b);
+      };
+      const faceR = 92 * (RX / 108);
+      this.G = { W, H, CX, HY, RY, RX, shY };
+      const scat = (dl) => {
+        let sx, sy;
+        if (R() < 0.6) { const a = R() * 6.283, rr = Math.sqrt(-2 * Math.log(R() + 1e-6)) * 0.5; sx = CX + Math.cos(a) * rr * 460; sy = HY + 140 + Math.sin(a) * rr * 260; }
+        else { sx = R() * W; sy = R() * H; }
+        return { sx, sy, ph: R() * 6.283, fq: 0.5 + R(), dl: clamp01(dl), cv: (R() - 0.5) * 140 };
+      };
+
+      const fig = []; const gap = C.lineGap;
+      for (let y = HY - RY + 2; y <= H + 12; y += gap) {
+        const hw = halfW(y); if (hw < 4) continue;
+        const reg = y < HY + RY * 0.85 ? 0 : 1; const step = (reg ? 5 : 4) * Math.max(0.8, gap / 6);
+        for (let x = -hw; x <= hw; x += step) {
+          if (R() < 0.12) continue;
+          const u = x / hw; const e = Math.abs(u);
+          const bx = CX + x + (R() - 0.5) * 1.2;
+          const by = y + (reg ? 16 : 5) * u * u + (R() - 0.5) * 1.2;
+          const dx = bx - CX, dy = by - (HY + 10); const r = Math.hypot(dx, dy * 0.9);
+          let b;
+          if (reg === 0 && r < faceR && R() < 0.9) b = 3; else if (e > 0.88) b = 0; else if (e > 0.6 || R() < 0.2) b = 1; else b = 2;
+          fig.push(Object.assign({ bx, by, dx, dy, r, reg, b, w: Math.max(0, 1 - r / 420), wx: by * 0.04, wy: bx * 0.05, rp: r * 0.07 }, scat(r / 520 + R() * 0.25)));
+        }
+      }
+      this.fig = fig;
+
+      const fuzz = [];
+      const nh = Math.round(1100 * C.fuzz), ns = Math.round(520 * C.fuzz);
+      for (let i = 0; i < nh; i++) { const a = -Math.PI - 0.35 + R() * (Math.PI + 0.7); fuzz.push(Object.assign(scat(0.3 + R() * 0.5), { k: 0, ca: Math.cos(a), sa: Math.sin(a), r0: 1.02 + Math.pow(R(), 2.2) * 0.4, sp: 0.03 + R() * 0.08, pp: R() })); }
+      for (let i = 0; i < ns; i++) { const y = shY + R() * (H - shY); fuzz.push(Object.assign(scat(0.4 + R() * 0.5), { k: 1, y, hw: halfW(y) * (1 + Math.pow(R(), 2) * 0.08), side: R() < 0.5 ? -1 : 1, sp: 0.03 + R() * 0.07, pp: R() })); }
+      this.fuzz = fuzz;
+
+      const wing = []; const ridges = []; const L = 10;
+      if (C.wingH > 0.01) {
+        for (const s of [-1, 1]) {
+          for (let l = 0; l < L; l++) {
+            const p1 = R() * 6.28, p2 = R() * 6.28, p3 = R() * 6.28;
+            const ridge = { s, l, pts: [], off: R(), sp: 0.16 + R() * 0.22, on: l < 8 && R() < 0.75 };
+            for (let d = 150; d <= 660; d += 3.2) {
+              const base = shY + 113 - (d - 280) * 0.78 * C.wingH + l * 30 + (s < 0 ? 0 : 6);
+              const n = Math.sin(d * 0.021 + p1) * 26 + Math.sin(d * 0.057 + p2) * 12 + Math.sin(d * 0.13 + p3) * 5;
+              const y0 = base + n * (0.5 + 0.5 * Math.min(1, Math.max(0, d - 250) / 150)) * Math.min(1, C.wingH + 0.3);
+              if (y0 > H + 10 || y0 < -10) continue;
+              if (d < halfW(y0) + 14) continue;
+              const dn = Math.max(0, (d - 250) / 410); const bi = Math.max(0, Math.min(39, Math.floor(dn * 40)));
+              const amp = 55 * (1 - (l / L) * 0.7) * (0.6 + 0.4 * dn);
+              const gold = R() < 0.05;
+              ridge.pts.push({ d, by: y0, bi, amp });
+              wing.push(Object.assign({ s, l, d, by: y0, bi, amp, b: gold ? 3 : (l < 3 || R() < 0.3 ? 0 : 1), tw: R() * 6.28 }, scat(0.45 + d / 1400 + R() * 0.15)));
+              for (let k = 0; k < 2; k++) {
+                const off = Math.pow(R(), 1.6) * (18 + l * 3);
+                wing.push(Object.assign({ s, l, d: d + (R() - 0.5) * 3, by: y0 + off, bi, amp: amp * 0.8, b: 2, tw: 0 }, scat(0.45 + d / 1400 + R() * 0.15)));
+              }
+            }
+            if (ridge.pts.length > 12) ridges.push(ridge);
+          }
+        }
+      }
+      this.wing = wing; this.ridges = ridges;
+
+      const fil = [];
+      const grow = (x, y, a, n, branchy) => {
+        const pts = [[x, y]];
+        for (let i = 0; i < n; i++) {
+          a += (R() - 0.5) * 0.45 + (x < CX ? 0.015 : -0.015);
+          a = Math.max(0.25, Math.min(Math.PI - 0.25, a));
+          x += Math.cos(a) * 6; y += Math.sin(a) * 6;
+          if (y > H + 5 || Math.abs(x - CX) > halfW(y) * 0.92) break;
+          pts.push([x, y]);
+          if (branchy && R() < 0.06) grow(x, y, a + (R() < 0.5 ? -0.7 : 0.7), 10 + (R() * 15 | 0), false);
+        }
+        if (pts.length > 3) fil.push({ pts, off: R() });
+      };
+      const fy = HY + RY * 0.74;
+      for (let k = 0; k < 9; k++) grow(CX + (R() - 0.5) * Math.min(30, NW * 0.6), fy + R() * 20, Math.PI / 2 + (R() - 0.5) * 0.9, 45 + (R() * 50 | 0), true);
+      this.fil = fil;
+
+      const orb = []; const oy = Math.min(H - 30, shY + 286);
+      for (let i = 0; i < 80; i++) { const a = R() * 6.283, r = Math.pow(R(), 0.7) * 20; orb.push(Object.assign({ x: CX + Math.cos(a) * r * 0.8, y: oy + Math.sin(a) * r * 1.2 }, scat(0.6 + R() * 0.3))); }
+      this.orb = orb;
+      this.needsBuild = false;
+    }
+
+    // ---- sizing
+    resize() {
+      const c = this.canvas; if (!c) return;
+      const r = c.parentNode.getBoundingClientRect();
+      const cw = Math.max(1, r.width), ch = Math.max(1, r.height);
+      const cap = [2, 1.5, 1][this.q];
+      const dpr = Math.min(window.devicePixelRatio || 1, cap);
+      this.cw = cw; this.ch = ch; this.dpr = dpr;
+      const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      if (!this.bc) { this.bc = document.createElement('canvas'); this.bc2 = document.createElement('canvas'); }
+      this.bc.width = Math.max(1, Math.round(w / 4)); this.bc.height = Math.max(1, Math.round(h / 4));
+      this.bc2.width = Math.max(1, Math.round(w / 16)); this.bc2.height = Math.max(1, Math.round(h / 16));
+    }
+
+    start(canvas) {
+      this.canvas = canvas; this.ctx = canvas.getContext('2d', { alpha: false });
+      this.resize();
+      this.t0 = performance.now(); this.running = true;
+      const loop = (now) => {
+        if (!this.running) return;
+        this.raf = requestAnimationFrame(loop);
+        if (this.visible) this.frame(now);
+        else this.lt = undefined;
+      };
+      this.raf = requestAnimationFrame(loop);
+    }
+    stop() { this.running = false; cancelAnimationFrame(this.raf); }
+
+    // ---- state machine for mode 'auto'
+    autoPhase(t, inV, outV, hasIn, hasOut) {
+      const a = this.auto; const thr = 0.1;
+      if (hasOut && outV > 0.04) { a.p = 'speaking'; a.lastOut = t; return a.p; }
+      if (a.p === 'speaking' && hasOut) { if (t - a.lastOut < 0.8) return a.p; a.p = 'idle'; }
+      if (hasIn && inV > thr) { if (a.p !== 'listening') { a.p = 'listening'; a.start = t; } a.last = t; }
+      if (a.p === 'listening' && t - a.last > 1.1) { if (a.last - a.start > 0.3) { a.p = 'thinking'; a.until = t + (hasOut ? 10 : 2.4); } else a.p = 'idle'; }
+      else if (a.p === 'thinking' && t > a.until) { a.p = hasOut ? 'idle' : 'speaking'; a.until = t + 3.2; }
+      else if (a.p === 'speaking' && !hasOut && t > a.until) a.p = 'idle';
+      return a.p;
+    }
+
+    frame(now) {
+      const c0 = performance.now();
+      if (this.needsBuild) this.build();
+      const { CX, HY, RY, RX } = this.G;
+      const C = this.cfg;
+      const t = (now - this.t0) / 1000;
+      const dt = Math.min(0.05, Math.max(0, t - (this.lt ?? t))); this.lt = t;
+      const ctx = this.ctx, c = this.canvas, dpr = this.dpr;
+      const sens = C.sensitivity;
+
+      // ---- audio levels
+      let inRaw = 0, outRaw = 0;
+      const hasIn = !!this.inTap || t * 1000 - this.inMan.at < 400;
+      const hasOut = !!this.outTap || t * 1000 - this.outMan.at < 400;
+      if (this.inTap) inRaw = Math.min(1, this.readTap(this.inTap) * sens * 5);
+      else if (hasIn) inRaw = this.inMan.v;
+      if (this.outTap) outRaw = Math.min(1, this.readTap(this.outTap) * 5);
+      else if (hasOut) outRaw = this.outMan.v;
+      this.inLvl = ease(this.inLvl, inRaw, inRaw > this.inLvl ? 30 : 7, dt);
+      this.outLvl = ease(this.outLvl, outRaw, outRaw > this.outLvl ? 30 : 7, dt);
+
+      const phase = this.mode === 'auto' ? this.autoPhase(t, this.inLvl, this.outLvl, hasIn, hasOut) : this.mode;
+
+      const synthSpeak = 0.3 + 0.45 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 2.9 + 1)) + 0.12 * Math.sin(t * 1.7);
+      const synthListen = 0.25 + 0.5 * Math.abs(Math.sin(t * 5.1) * Math.sin(t * 1.9 + 2));
+      let target;
+      if (phase === 'speaking') target = hasOut ? this.outLvl : synthSpeak;
+      else if (phase === 'listening') target = hasIn ? this.inLvl : synthListen;
+      else if (phase === 'thinking') target = 0;
+      else target = this.inLvl * 0.5;
+      this.lvl = ease(this.lvl, target, target > this.lvl ? 18 : 6, dt);
+      const lvl = this.lvl;
+
+      const eT = phase === 'thinking' ? 0.45 : phase === 'listening' ? 0.2 + lvl : phase === 'speaking' ? 0.2 + lvl * 0.9 : 0.08 + lvl * 0.5;
+      this.E = ease(this.E, eT, 5, dt);
+      const E = this.E;
+      this.th = ease(this.th, phase === 'thinking' ? 1 : 0, 3, dt);
+      const th = this.th;
+      this.talk = ease(this.talk || 0, phase === 'listening' || phase === 'speaking' ? lvl : 0, 8, dt);
+      const talk = this.talk;
+
+      const fdSrc = phase === 'speaking' ? (this.outTap ? this.outTap.fd : null) : (phase !== 'thinking' && this.inTap ? this.inTap.fd : null);
+      const specGain = phase === 'speaking' ? 1.2 : sens * 0.9;
+      for (let i = 0; i < 40; i++) {
+        let v;
+        if (fdSrc) v = Math.min(1, ((fdSrc[i * 2 + 2] + fdSrc[i * 2 + 3] + fdSrc[i * 2 + 4]) / 765) * specGain);
+        else v = (phase === 'thinking' ? 0.12 : lvl) * (0.55 + 0.45 * Math.sin(i * 0.55 + t * 5.5 + Math.sin(t * 1.1 + i))) * (1 - i / 60);
+        this.spec[i] = ease(this.spec[i], v, 14, dt);
+      }
+      const spec = this.spec;
+
+      const intensity = E < 0.28 ? 'LOW' : E < 0.6 ? 'MEDIUM' : 'HIGH';
+      if (phase !== this.phase) { this.phase = phase; this.emit('phase', phase); }
+      if (intensity !== this.intensity) { this.intensity = intensity; this.emit('intensity', intensity); }
+
+      // ---- assembly (0 = scattered, 1 = formed)
+      const aT = phase === 'idle' ? 1 - C.idleScatter : 1;
+      const aRate = (aT > this.A ? 0.85 : 0.4) * C.assembleSpeed;
+      this.A += Math.max(-aRate * dt, Math.min(aRate * dt, aT - this.A));
+      const A = this.A;
+      let mx = 0, my = 0;
+      const t03 = t * 0.3, t023 = t * 0.23, t09 = t * 0.9, lv14 = lvl * 14;
+      const M = (p, x, y) => {
+        let k = (A - p.dl * 0.4) / 0.6;
+        if (k >= 1) { mx = x; my = y; return; }
+        k = k < 0 ? 0 : k; k = k * k * (3 - 2 * k);
+        const sx = p.sx + Math.sin(t03 * p.fq + p.ph) * 34 + Math.sin(t09 * p.fq + p.ph * 2) * lv14;
+        const sy = p.sy + Math.cos(t023 * p.fq + p.ph * 1.3) * 24;
+        const bend = Math.sin(k * Math.PI) * p.cv;
+        mx = sx + (x - sx) * k + bend; my = sy + (y - sy) * k + bend * 0.4;
+      };
+
+      // ---- view: fit the 1280x800 scene into the free area (panel slides in on the right)
+      this.po = ease(this.po, this.poT, 10, dt);
+      const vw = Math.max(1, this.cw - this.po), vh = this.ch;
+      const k = Math.min(vw / 1280, vh / 800);
+      const ox = (vw - 1280 * k) / 2, oy = vh - 800 * k; // bottom-anchored: the bust always sits on the bottom edge
+      const X0 = -ox / k, Y0 = -oy / k, VW = this.cw / k, VH = this.ch / k;
+      const st = this.q === 2 ? 2 : 1; const sz = st === 2 ? 1.25 : 1;
+
+      ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * ox, dpr * oy);
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+      ctx.fillStyle = C.bgColor; ctx.fillRect(X0, Y0, VW, VH);
+      const bg = ctx.createRadialGradient(CX, HY + 120, 30, CX, HY + 120, 760);
+      bg.addColorStop(0, rgba(C.bodyColor, 0.14)); bg.addColorStop(1, rgba(C.bodyColor, 0));
+      ctx.fillStyle = bg; ctx.fillRect(X0, Y0, VW, VH);
+      ctx.globalCompositeOperation = 'lighter';
+
+      // ---- wings
+      const wing = this.wing;
+      const wp = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const wAmp = 2.5 + E * 6, t11 = t * 1.1, t22 = t * 2.2;
+      for (let i = 0; i < wing.length; i += st) {
+        const p = wing[i];
+        if (p.b === 3 && Math.sin(t22 + p.tw) < -0.2) continue;
+        const y = p.by + Math.sin(p.d * 0.018 - t11 + p.l * 0.7 + p.s) * wAmp - spec[p.bi] * p.amp;
+        M(p, CX + p.s * p.d, y);
+        const z = (p.b === 3 ? 2.4 : p.b === 0 ? 1.8 : 1.3) * sz;
+        wp[p.b].rect(mx, my, z, z);
+      }
+      ctx.globalAlpha = 0.75; ctx.fillStyle = C.wingColor; ctx.fill(wp[0]);
+      ctx.globalAlpha = 0.55; ctx.fillStyle = C.bodyColor; ctx.fill(wp[1]);
+      ctx.globalAlpha = 0.25 + E * 0.15; ctx.fill(wp[2]);
+      ctx.globalAlpha = 0.9; ctx.fillStyle = C.sparkColor; ctx.fill(wp[3]);
+
+      // ---- wing lightning
+      const wA = clamp01((A - 0.7) / 0.3) * C.bolts;
+      if (wA > 0.01 && this.ridges.length) {
+        const path = new Path2D(), heads = new Path2D();
+        const streaks = E > 0.5 ? 2 : 1; const len = Math.floor(10 + E * 24);
+        for (const r of this.ridges) {
+          if (!r.on) continue;
+          const n = r.pts.length;
+          for (let q = 0; q < streaks; q++) {
+            const u = (t * r.sp * (0.6 + E * 1.6) + r.off + q * 0.55) % 1.35; if (u > 1) continue;
+            const hi = Math.floor(u * (n - 1)), lo = Math.max(0, hi - len);
+            let px = -99, hx = 0, hy = 0;
+            for (let i = lo; i <= hi; i++) {
+              const p = r.pts[i];
+              const x = CX + r.s * p.d;
+              const y = p.by + Math.sin(p.d * 0.018 - t11 + r.l * 0.7 + r.s) * wAmp - spec[p.bi] * p.amp + Math.sin(i * 1.7 + t * 40) * 1.2;
+              if (Math.abs(p.d - px) > 10) path.moveTo(x, y); else path.lineTo(x, y);
+              px = p.d; hx = x; hy = y;
+            }
+            heads.rect(hx - 1.6, hy - 1.6, 3.2, 3.2);
+            for (let j = 0; j < 5; j++) heads.rect(hx + Math.sin(t * 37 + j * 11 + r.off * 50) * (6 + j * 3), hy + Math.cos(t * 29 + j * 7 + r.off * 30) * (5 + j * 2), 1.5, 1.5);
+          }
+        }
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        const bg2 = C.boltGlow;
+        const passes = [[C.boltColor, 0.18, 8, 1], [C.boltColor, 0.35, 4, 1], [C.boltColor, 0.9, 1.8, 0], ['#fff1d0', 0.35, 0.6, 0]];
+        for (const [col, al, lw, halo] of passes) {
+          if (halo && bg2 <= 0) continue;
+          ctx.strokeStyle = col; ctx.globalAlpha = Math.min(1, al * wA * (halo ? Math.min(bg2, 1.6) : 1));
+          ctx.lineWidth = halo ? lw * (0.5 + bg2 * 0.5) : lw; ctx.stroke(path);
+        }
+        ctx.fillStyle = C.boltColor; ctx.globalAlpha = Math.min(1, 0.95 * wA); ctx.fill(heads);
+      }
+
+      // ---- figure
+      const fp = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const rot = th > 0.01; const rr = 150 * (RX / 108);
+      const fig = this.fig;
+      const t6 = t * 6, t13 = t * 1.3, t17 = t * 1.7, t16 = t * 1.6, wob = 0.8 * (1 + E * 2), rip = talk * 5, ps = 1.6 * sz;
+      for (let i = 0; i < fig.length; i += st) {
+        const p = fig[i];
+        let x = p.bx, y = p.by;
+        if (rot && p.reg === 0 && p.r < rr) {
+          const a = th * 0.35 * Math.sin(t16 - p.r * 0.03) * (1 - p.r / rr);
+          const ca = Math.cos(a), sa = Math.sin(a);
+          x = CX + p.dx * ca - p.dy * sa; y = HY + 10 + p.dx * sa + p.dy * ca;
+        }
+        if (rip > 0.001) y += Math.sin(p.rp - t6) * rip * p.w;
+        x += Math.sin(t13 + p.wx) * wob;
+        y += Math.sin(t17 + p.wy) * 0.6;
+        M(p, x, y); fp[p.b].rect(mx, my, ps, ps);
+      }
+      const fz = new Path2D(); const fuzz = this.fuzz; const fzs = 1.3 * sz, fzr = 1 + E * 2;
+      for (let i = 0; i < fuzz.length; i += st) {
+        const f = fuzz[i];
+        const prog = (f.pp + t * f.sp * fzr) % 1; if (prog > 0.9 && A > 0.5) continue;
+        if (f.k === 0) { const r = f.r0 + prog * 0.18; M(f, CX + f.ca * RX * r, HY + f.sa * RY * r - prog * 6); }
+        else M(f, CX + f.side * f.hw * (1 + prog * 0.12), f.y - prog * 8);
+        fz.rect(mx, my, fzs, fzs);
+      }
+      ctx.globalAlpha = 0.32 + E * 0.2; ctx.fillStyle = C.bodyColor; ctx.fill(fp[2]);
+      ctx.globalAlpha = 0.7; ctx.fill(fp[1]);
+      ctx.globalAlpha = 0.5; ctx.fill(fz);
+      ctx.globalAlpha = 0.85; ctx.fillStyle = C.rimColor; ctx.fill(fp[0]);
+      ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright); ctx.fillStyle = C.coreColor; ctx.fill(fp[3]);
+
+      // ---- veins (grow in once the figure has formed)
+      const vA = clamp01((A - 0.55) / 0.45);
+      if (vA > 0) {
+        const vis = (f) => Math.floor((f.pts.length - 1) * vA);
+        const base = new Path2D();
+        for (const f of this.fil) { const m = vis(f); if (m < 1) continue; base.moveTo(f.pts[0][0], f.pts[0][1]); for (let i = 1; i <= m; i++) base.lineTo(f.pts[i][0], f.pts[i][1]); }
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.globalAlpha = (0.22 + E * 0.35) * vA; ctx.strokeStyle = C.veinColor; ctx.lineWidth = 1.1; ctx.stroke(base);
+        const speed = 0.12 + E * 0.9; const pulses = th > 0.5 ? 2 : 1;
+        const pulse = new Path2D();
+        for (const f of this.fil) {
+          const n = vis(f) + 1; if (n < 3) continue;
+          for (let q = 0; q < pulses; q++) {
+            const pos = ((t * speed * 0.6 + f.off + q / pulses) % 1) * (n - 1);
+            const a = Math.max(0, Math.floor(pos - 7)), b = Math.floor(pos);
+            if (b - a < 1) continue;
+            pulse.moveTo(f.pts[a][0], f.pts[a][1]); for (let i = a + 1; i <= b; i++) pulse.lineTo(f.pts[i][0], f.pts[i][1]);
+          }
+        }
+        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = 0.6 * vA; ctx.lineWidth = 2.2; ctx.stroke(pulse);
+        ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = 0.5 * vA; ctx.lineWidth = 1.2; ctx.stroke(pulse);
+      }
+
+      const op = new Path2D(); for (const o of this.orb) { M(o, o.x, o.y); op.rect(mx, my, ps, ps); }
+      ctx.globalAlpha = clamp01(0.55 + 0.35 * Math.sin(t * 2) + E * 0.2); ctx.fillStyle = C.rimColor; ctx.fill(op);
+
+      // ---- thinking rings + inner spiral
+      if (th > 0.02) {
+        const rp = new Path2D(); const tilts = [-0.35, 0.2, 0.6];
+        for (let j = 0; j < 3; j++) {
+          const rx = RX * (1.35 + j * 0.18), ry = rx * 0.28, ct = Math.cos(tilts[j]), stt = Math.sin(tilts[j]);
+          for (let i = 0; i < 70; i++) {
+            const a = (i / 70) * 6.283 + t * (0.8 + j * 0.3) * (j % 2 ? -1 : 1);
+            const px = Math.cos(a) * rx, py = Math.sin(a) * ry;
+            rp.rect(CX + px * ct - py * stt, HY + 10 + px * stt + py * ct, 1.8, 1.8);
+          }
+        }
+        ctx.globalAlpha = th * 0.7; ctx.fillStyle = C.bodyColor; ctx.fill(rp);
+        const sp = new Path2D();
+        for (let i = 0; i < 120; i++) { const a = i * 0.35 + t * 3, r = i * 0.6 * (RX / 108); sp.rect(CX + Math.cos(a) * r, HY + 8 + Math.sin(a) * r * 1.15, 1.8, 1.8); }
+        ctx.globalAlpha = th * 0.8; ctx.fillStyle = C.sparkColor; ctx.fill(sp);
+      }
+
+      // ---- face core light
+      const cp = C.corePulse, cb = C.coreBright;
+      const R0 = Math.max(4, (58 + Math.sin(t * 1.4) * 6 * cp + E * 60 * Math.min(1.5, 0.4 + cp * 0.6) + th * 18 * Math.sin(t * 5) * cp) * (RX / 108) * (0.3 + 0.7 * A) * C.coreSize);
+      const cA = (0.3 + 0.7 * A) * cb;
+      if (cA > 0.001) {
+        ctx.globalAlpha = 1;
+        ctx.save(); ctx.translate(CX, HY + 6); ctx.scale(1, 1.18 * (RY / RX) / (135 / 108));
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, R0);
+        g.addColorStop(0, 'rgba(255,248,230,' + clamp01(Math.min(1, 0.55 + E * 0.4) * cA * C.coreWhite).toFixed(3) + ')');
+        g.addColorStop(0.35, rgba(C.coreColor, (0.55 + E * 0.3) * cA));
+        g.addColorStop(1, rgba(C.coreColor, 0));
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R0, 0, 6.283); ctx.fill(); ctx.restore();
+      }
+
+      // ---- bloom (two cheap downscaled passes)
+      if (C.bloom > 0.01) {
+        const b1 = this.bc.getContext('2d'), b2 = this.bc2.getContext('2d');
+        b1.globalCompositeOperation = 'copy'; b1.drawImage(c, 0, 0, this.bc.width, this.bc.height);
+        b2.globalCompositeOperation = 'copy'; b2.drawImage(this.bc, 0, 0, this.bc2.width, this.bc2.height);
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = true;
+        ctx.globalAlpha = Math.min(1, 0.55 * C.bloom); ctx.drawImage(this.bc, 0, 0, c.width, c.height);
+        ctx.globalAlpha = Math.min(1, 0.45 * C.bloom); ctx.drawImage(this.bc2, 0, 0, c.width, c.height);
+      }
+
+      // ---- vignette
+      ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * ox, dpr * oy);
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+      const vg = ctx.createRadialGradient(CX, 400, 300, CX, 400, 820);
+      vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.6)');
+      ctx.fillStyle = vg; ctx.fillRect(X0, Y0, VW, VH);
+
+      // ---- adaptive quality
+      const cost = performance.now() - c0;
+      this.cost = this.cost * 0.92 + cost * 0.08;
+      if (this.autoQ) {
+        this.qTimer += dt;
+        if (this.cost > 11 && this.qTimer > 1.5 && this.q < 2) { this.q++; this.qTimer = 0; this.resize(); }
+        else if (this.cost < 4 && this.qTimer > 6 && this.q > 0) { this.q--; this.qTimer = 0; this.resize(); }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ UI
+  const CSS = `
+.mjc{position:relative;width:100%;height:100%;overflow:hidden;background:#030814;color:#cfe9ff;font-family:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;-webkit-font-smoothing:antialiased;isolation:isolate}
+.mjc *{box-sizing:border-box}
+.mjc-cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+.mjc-top{position:absolute;top:24px;left:28px;right:28px;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;pointer-events:none;transition:right .35s cubic-bezier(.2,.8,.2,1)}
+.mjc-mark{font-family:'Chakra Petch','Segoe UI',sans-serif;font-weight:600;font-size:28px;letter-spacing:.22em;color:#e6f5ff}
+.mjc-sub{font-size:11px;letter-spacing:.18em;color:#7fa9cf;margin-top:4px}
+.mjc-read{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px 20px;font-size:12px;letter-spacing:.16em;color:#9fd4ff}
+.mjc-bottom{position:absolute;left:0;right:0;bottom:22px;display:flex;flex-direction:column;align-items:center;gap:10px;padding:0 12px;transition:right .35s cubic-bezier(.2,.8,.2,1)}
+.mjc-bar{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;padding:6px;border-radius:28px;background:rgba(6,16,36,.78);border:1px solid rgba(90,170,255,.28);backdrop-filter:blur(8px);max-width:100%}
+.mjc button{height:44px;padding:0 16px;border-radius:999px;border:1px solid transparent;background:transparent;color:#a9c9e6;font:13px 'IBM Plex Mono',ui-monospace,monospace;letter-spacing:.06em;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background .2s,border-color .2s,color .2s}
+.mjc button:hover{color:#eaf6ff}
+.mjc button:focus-visible{outline:2px solid #7cc4ff;outline-offset:2px}
+.mjc button[aria-pressed=true]{border-color:rgba(140,205,255,.7);background:rgba(58,168,255,.22);color:#eaf6ff}
+.mjc .mjc-mic{border-color:#3aa8ff;background:#1673c9;color:#fff;padding:0 18px}
+.mjc .mjc-mic[aria-pressed=true]{border-color:#ff9a2e;background:rgba(255,154,46,.18);color:#ffd9a8}
+.mjc .mjc-gear{width:44px;padding:0}
+.mjc-sep{width:1px;height:24px;background:rgba(90,170,255,.28);margin:0 2px}
+.mjc-hint{font-size:12px;color:#9bbad6;min-height:16px;text-align:center}
+.mjc-panel{position:absolute;top:0;right:0;bottom:0;width:320px;max-width:100%;background:rgba(5,12,28,.95);border-left:1px solid rgba(90,170,255,.22);backdrop-filter:blur(10px);transform:translateX(100%);transition:transform .35s cubic-bezier(.2,.8,.2,1),visibility 0s linear .35s;visibility:hidden;display:flex;flex-direction:column;z-index:10}
+.mjc-panel.open{transform:none;visibility:visible;transition:transform .35s cubic-bezier(.2,.8,.2,1)}
+.mjc-ph{display:flex;align-items:center;justify-content:space-between;padding:16px 14px 12px 22px;border-bottom:1px solid rgba(90,170,255,.16)}
+.mjc-ph h2{margin:0;font:600 15px 'Chakra Petch','Segoe UI',sans-serif;letter-spacing:.2em;color:#e6f5ff}
+.mjc-pb{flex:1;overflow-y:auto;padding:4px 22px 24px;overscroll-behavior:contain}
+.mjc-sec{margin-top:20px;font-size:11px;letter-spacing:.2em;color:#7fa9cf}
+.mjc-row{display:flex;flex-direction:column;gap:6px;margin-top:14px}
+.mjc-lab{display:flex;justify-content:space-between;font-size:12px;color:#cfe9ff}
+.mjc-lab output{color:#8fc3ee}
+.mjc input[type=range]{width:100%;accent-color:#3aa8ff;height:22px;margin:0}
+.mjc-crow{display:flex;align-items:center;justify-content:space-between;margin-top:12px;font-size:12px}
+.mjc-crow .mjc-hex{color:#8fc3ee;margin-right:10px;font-size:11px}
+.mjc-crow .mjc-r{display:flex;align-items:center}
+.mjc input[type=color]{width:44px;height:30px;border:1px solid rgba(140,205,255,.35);border-radius:8px;background:transparent;padding:2px;cursor:pointer}
+.mjc-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.mjc-chips button{height:36px;padding:0 12px;border:1px solid rgba(140,205,255,.3);font-size:12px}
+.mjc-pf{padding:14px 22px;border-top:1px solid rgba(90,170,255,.16);display:flex;flex-direction:column;gap:8px}
+.mjc-pfr{display:flex;gap:8px}
+.mjc-pf button{flex:1;border:1px solid rgba(140,205,255,.35)}
+.mjc-pfr.small button{height:36px;font-size:12px;color:#cfe9ff}
+.mjc-pf .mjc-save{background:rgba(58,168,255,.14);color:#cfe9ff}
+.mjc-pf .mjc-save.dirty{background:#1673c9;border-color:#3aa8ff;color:#fff}
+.mjc-msg{font-size:11px;color:#8fc3ee;min-height:14px;text-align:center}
+@media (prefers-reduced-motion: reduce){.mjc-panel,.mjc-top,.mjc-bottom{transition:none}}
+`;
+  function injectOnce(id, make) { if (document.getElementById(id)) return; const el = make(); el.id = id; document.head.appendChild(el); }
+  const ICON_MIC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+  const ICON_SLIDERS = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>';
+  const ICON_X = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+  function el(tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  const fmt = (v, step) => (step < 1 ? Number(v).toFixed(step < 0.1 ? 2 : 1) : String(Math.round(v)));
+
+  function mount(container, options) {
+    if (typeof container === 'string') container = document.querySelector(container);
+    if (!container) throw new Error('MJCore.mount: container not found');
+    const o = Object.assign({
+      title: 'MJ', subtitle: 'VOICE CORE',
+      header: true, controls: true, settings: true,
+      mode: 'auto', quality: 'auto', fonts: true,
+      storageKey: 'mj-voice-core:settings', config: null
+    }, options || {});
+
+    injectOnce('mjc-style', () => { const s = document.createElement('style'); s.textContent = CSS; return s; });
+    if (o.fonts) injectOnce('mjc-fonts', () => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap'; return l; });
+
+    // config: factory < options.config < saved
+    const base = Object.assign({}, FACTORY, cleanCfg(o.config));
+    let saved = {};
+    if (o.storageKey) { try { const raw = localStorage.getItem(o.storageKey); if (raw) saved = cleanCfg(JSON.parse(raw)); } catch (e) { saved = {}; } }
+    const cfg = Object.assign({}, base, saved);
+
+    const rootEl = el('div', 'mjc');
+    rootEl.style.background = cfg.bgColor;
+    container.appendChild(rootEl);
+    const canvas = el('canvas', 'mjc-cv'); canvas.setAttribute('aria-hidden', 'true');
+    rootEl.appendChild(canvas);
+
+    const eng = new Engine(o, cfg);
+    eng.mode = PHASES.includes(o.mode) ? o.mode : 'auto';
+
+    // header
+    let readSt = null, readIn = null, top = null;
+    if (o.header) {
+      top = el('div', 'mjc-top');
+      const left = el('div'); const mark = el('div', 'mjc-mark'); mark.textContent = o.title; const sub = el('div', 'mjc-sub'); sub.textContent = o.subtitle;
+      left.append(mark, sub);
+      const read = el('div', 'mjc-read'); readSt = el('span'); readIn = el('span'); read.append(readSt, readIn);
+      top.append(left, read); rootEl.appendChild(top);
+    }
+
+    // controls
+    let micBtn = null, hint = null, gear = null, bottom = null; const modeBtns = [];
+    let micMsg = '';
+    if (o.controls || o.settings) {
+      bottom = el('div', 'mjc-bottom'); if (!o.controls) { bottom.style.alignItems = 'flex-end'; bottom.style.padding = '0 16px'; } const bar = el('div', 'mjc-bar');
+      if (o.controls) {
+        micBtn = el('button', 'mjc-mic', ICON_MIC + '<span>Enable mic</span>'); micBtn.type = 'button'; micBtn.setAttribute('aria-pressed', 'false');
+        micBtn.onclick = async () => {
+          if (eng.micStream) { eng.stopMicrophone(); micMsg = ''; }
+          else { try { await eng.useMicrophone(); micMsg = ''; } catch (e) { micMsg = 'Microphone blocked. Allow mic access in the browser, or pick a state to preview.'; } }
+          paint();
+        };
+        bar.append(micBtn, el('div', 'mjc-sep'));
+        for (const [m, label] of [['auto', 'Auto'], ['idle', 'Idle'], ['listening', 'Listening'], ['thinking', 'Thinking'], ['speaking', 'Speaking']]) {
+          const b = el('button'); b.type = 'button'; b.textContent = label; b.dataset.m = m;
+          b.onclick = () => api.setState(m);
+          modeBtns.push(b); bar.appendChild(b);
+        }
+      }
+      if (o.settings) {
+        if (o.controls) bar.appendChild(el('div', 'mjc-sep'));
+        gear = el('button', 'mjc-gear', ICON_SLIDERS); gear.type = 'button'; gear.setAttribute('aria-label', 'Settings'); gear.setAttribute('aria-expanded', 'false');
+        gear.onclick = () => setOpen(!panel.classList.contains('open'));
+        bar.appendChild(gear);
+      }
+      bottom.appendChild(bar);
+      if (o.controls) { hint = el('div', 'mjc-hint'); bottom.appendChild(hint); }
+      rootEl.appendChild(bottom);
+    }
+
+    function paint() {
+      if (readSt) { readSt.textContent = 'STATUS: ' + LABELS[eng.phase]; readIn.textContent = 'INTENSITY: ' + eng.intensity; }
+      if (micBtn) { const on = !!eng.micStream; micBtn.setAttribute('aria-pressed', String(on)); micBtn.lastChild.textContent = on ? 'Mic on' : 'Enable mic'; }
+      modeBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.m === eng.mode)));
+      if (hint) hint.textContent = micMsg || (eng.mode === 'auto' && !eng.inTap ? 'Auto mode follows your voice: speak, pause, and it thinks, then answers.' : '');
+    }
+    const offPhase = eng.on('phase', paint), offInt = eng.on('intensity', paint);
+
+    // settings panel
+    let panel = null; const inputs = {};
+    let setDirty = () => {}; let say = () => {};
+    function applyCfg(next, markDirty) {
+      const prevShape = SHAPE_KEYS.some((k) => k in next && next[k] !== cfg[k]);
+      Object.assign(cfg, next);
+      for (const k in inputs) { const { inp, out, item } = inputs[k]; inp.value = cfg[k]; out.textContent = item.color ? cfg[k] : fmt(cfg[k], item.step); }
+      rootEl.style.background = cfg.bgColor;
+      if (prevShape) eng.needsBuild = true;
+      if (markDirty) setDirty(true);
+      eng.emit('config', Object.assign({}, cfg));
+    }
+    function layout() {
+      const open = !!panel && panel.classList.contains('open');
+      const wide = rootEl.clientWidth > 760;
+      eng.poT = open && wide ? 320 : 0;
+      const shift = open && wide ? '320px' : '0px';
+      if (top) top.style.right = 'calc(28px + ' + shift + ')';
+      if (bottom) bottom.style.right = shift;
+    }
+    function setOpen(open) {
+      if (!panel) return;
+      panel.classList.toggle('open', open);
+      if (gear) { gear.setAttribute('aria-expanded', String(open)); gear.setAttribute('aria-pressed', String(open)); }
+      layout();
+      if (open) { const f = panel.querySelector('.mjc-pb input, .mjc-pb button'); if (f) f.focus({ preventScroll: true }); }
+    }
+    function saveNow() {
+      if (!o.storageKey) return false;
+      const json = JSON.stringify(currentCfg());
+      try { localStorage.setItem(o.storageKey, json); return localStorage.getItem(o.storageKey) === json; } catch (e) { return false; }
+    }
+    function currentCfg() { const out = {}; for (const k in FACTORY) out[k] = cfg[k]; return out; }
+    function download(name, text, type) {
+      const url = URL.createObjectURL(new Blob([text], { type }));
+      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
+
+    if (o.settings) {
+      panel = el('aside', 'mjc-panel'); panel.setAttribute('aria-label', 'MJ settings');
+      const ph = el('div', 'mjc-ph'); const h2 = el('h2'); h2.textContent = 'SETTINGS';
+      const close = el('button', '', ICON_X); close.type = 'button'; close.setAttribute('aria-label', 'Close settings'); close.onclick = () => { setOpen(false); if (gear) gear.focus(); };
+      ph.append(h2, close);
+      const pb = el('div', 'mjc-pb');
+      for (const item of SCHEMA) {
+        if (item.sec) { const d = el('div', 'mjc-sec'); d.textContent = item.sec; pb.appendChild(d); continue; }
+        if (item.presets || item.themes) {
+          const src = item.presets ? SHAPE_PRESETS : THEMES; const keys = item.presets ? SHAPE_KEYS : COLOR_KEYS;
+          const wrap = el('div', 'mjc-chips');
+          for (const name of Object.keys(src)) {
+            const b = el('button'); b.type = 'button'; b.textContent = name;
+            b.onclick = () => { const next = {}; keys.forEach((k) => (next[k] = FACTORY[k])); Object.assign(next, src[name]); applyCfg(next, true); };
+            wrap.appendChild(b);
+          }
+          pb.appendChild(wrap); continue;
+        }
+        const id = 'mjc-' + Math.random().toString(36).slice(2, 8) + '-' + item.k;
+        if (item.color) {
+          const row = el('div', 'mjc-crow');
+          const lab = el('label'); lab.htmlFor = id; lab.textContent = item.label;
+          const r = el('div', 'mjc-r'); const hex = el('span', 'mjc-hex'); const inp = el('input'); inp.type = 'color'; inp.id = id;
+          r.append(hex, inp); row.append(lab, r);
+          inp.oninput = () => applyCfg({ [item.k]: inp.value }, true);
+          inputs[item.k] = { inp, out: hex, item }; pb.appendChild(row);
+        } else {
+          const row = el('div', 'mjc-row'); const labw = el('div', 'mjc-lab');
+          const lab = el('label'); lab.htmlFor = id; lab.textContent = item.label; const out = el('output');
+          labw.append(lab, out);
+          const inp = el('input'); inp.type = 'range'; inp.id = id; inp.min = item.min; inp.max = item.max; inp.step = item.step;
+          row.append(labw, inp);
+          inp.oninput = () => applyCfg({ [item.k]: parseFloat(inp.value) }, true);
+          inputs[item.k] = { inp, out, item }; pb.appendChild(row);
+        }
+      }
+      const pf = el('div', 'mjc-pf');
+      const r1 = el('div', 'mjc-pfr'); const bReset = el('button', '', 'Reset'); const bSave = el('button', 'mjc-save', 'Saved');
+      const r2 = el('div', 'mjc-pfr small'); const bExp = el('button', '', 'Export'); const bImp = el('button', '', 'Import'); const bCopy = el('button', '', 'Copy JSON');
+      [bReset, bSave, bExp, bImp, bCopy].forEach((b) => (b.type = 'button'));
+      const file = el('input'); file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
+      const msg = el('div', 'mjc-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+      r1.append(bReset, bSave); r2.append(bExp, bImp, bCopy); pf.append(r1, r2, file, msg);
+      panel.append(ph, pb, pf); rootEl.appendChild(panel);
+      panel.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setOpen(false); if (gear) gear.focus(); } });
+
+      let msgT;
+      say = (m) => { msg.textContent = m; clearTimeout(msgT); msgT = setTimeout(() => (msg.textContent = ''), 4000); };
+      setDirty = (d) => { bSave.textContent = d ? 'Save' : 'Saved'; bSave.classList.toggle('dirty', d); };
+      bReset.onclick = () => { applyCfg(Object.assign({}, base), true); say('Reset to default. Click Save to keep it.'); };
+      bSave.onclick = () => {
+        if (saveNow()) { setDirty(false); say('Saved. Your look will be here next time.'); }
+        else { download('mj-settings.json', JSON.stringify(currentCfg(), null, 2), 'application/json'); setDirty(false); say('Saving is blocked here, so a settings file was downloaded. Use Import to load it.'); }
+      };
+      bExp.onclick = () => { download('mj-settings.json', JSON.stringify(currentCfg(), null, 2), 'application/json'); say('Downloaded mj-settings.json.'); };
+      bImp.onclick = () => file.click();
+      file.onchange = async () => {
+        const f = file.files && file.files[0]; if (!f) return;
+        try { applyCfg(cleanCfg(JSON.parse(await f.text())), true); say('Imported ' + f.name + '. Click Save to keep it.'); }
+        catch (e) { say('That file is not a saved settings file.'); }
+        file.value = '';
+      };
+      bCopy.onclick = async () => {
+        const txt = JSON.stringify(currentCfg(), null, 2);
+        try { await navigator.clipboard.writeText(txt); say('Copied. Paste it into the config option.'); }
+        catch (e) { download('mj-settings.json', txt, 'application/json'); say('Clipboard blocked, downloaded the file instead.'); }
+      };
+      applyCfg({}, false); setDirty(false);
+    }
+
+    // sizing + visibility
+    const ro = new ResizeObserver(() => { eng.resize(); layout(); });
+    ro.observe(rootEl);
+    let io = null;
+    if ('IntersectionObserver' in window) { io = new IntersectionObserver((es) => { eng.visible = es[0].isIntersecting; }); io.observe(rootEl); }
+
+    eng.start(canvas);
+    paint();
+
+    // ------------------------------------------------------------ public API
+    const api = {
+      /** 'auto' | 'idle' | 'listening' | 'thinking' | 'speaking' */
+      setState(p) {
+        if (p !== 'auto' && !PHASES.includes(p)) throw new Error('MJCore: unknown state ' + p);
+        eng.mode = p; eng.auto.p = 'idle'; paint();
+      },
+      getState() { return { mode: eng.mode, phase: eng.phase, intensity: eng.intensity }; },
+      useMicrophone: () => eng.useMicrophone().then(paint),
+      stopMicrophone: () => { eng.stopMicrophone(); paint(); },
+      /** Feed the user's voice: MediaStream or AudioNode. Returns a detach function. */
+      attachInput: (src) => { const off = eng.attachInput(src); paint(); return () => { off(); paint(); }; },
+      /** Feed MJ's voice: AudioNode (e.g. TTS gain node), MediaStream or <audio>. Returns a detach function. */
+      attachOutput: (src) => eng.attachOutput(src),
+      /** Manual levels 0..1, for when you already compute loudness yourself. Call every frame or on each audio chunk. */
+      setInputLevel(v) { eng.inMan = { v: clamp01(+v || 0), at: performance.now() - eng.t0 }; },
+      setOutputLevel(v) { eng.outMan = { v: clamp01(+v || 0), at: performance.now() - eng.t0 }; },
+      setConfig(partial, opts) { applyCfg(cleanCfg(partial), false); if (opts && opts.save) saveNow(); },
+      getConfig: () => currentCfg(),
+      resetConfig() { applyCfg(Object.assign({}, base), false); },
+      openSettings: () => setOpen(true),
+      closeSettings: () => setOpen(false),
+      /** events: 'phase' (idle|listening|thinking|speaking), 'intensity' (LOW|MEDIUM|HIGH), 'config' */
+      on: (ev, fn) => eng.on(ev, fn),
+      destroy() {
+        eng.stop(); ro.disconnect(); if (io) io.disconnect(); offPhase(); offInt();
+        eng.stopMicrophone(); eng.detachOutput();
+        if (eng.ac && eng.ac.close) eng.ac.close().catch(() => {});
+        rootEl.remove();
+      },
+      get element() { return rootEl; }
+    };
+    return api;
+  }
+
+  const MJCore = { mount, FACTORY_CONFIG: Object.freeze(Object.assign({}, FACTORY)), version: '2.0.0' };
+  root.MJCore = MJCore;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+const MJCore = globalThis.MJCore;
+export default MJCore;
+export const mount = MJCore.mount;

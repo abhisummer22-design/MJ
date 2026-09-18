@@ -3,8 +3,11 @@ import { ACTIVITY_PROFILES } from "../sphere/activityProfiles";
 import { useMJActivity } from "../../hooks/useMJActivity";
 import { useChatStore } from "../../state/chatStore";
 import { useOrbitalStore } from "../../state/orbitalStore";
+import { useDashboardOrbStore } from "../../state/dashboardOrbStore";
 import { useDashboardResize } from "../../hooks/useDashboardResize";
 import { PanelErrorBoundary } from "../common/PanelErrorBoundary";
+import { OrbStyleSwitch } from "../mj/OrbStyleSwitch";
+import { VoiceCoreStage } from "../mj/VoiceCoreStage";
 import { MemorySnippetsCard } from "./MemorySnippetsCard";
 import "./dashboard.css";
 
@@ -49,6 +52,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
   const backendInfo = useChatStore((s) => s.backendInfo);
   const lastError = useChatStore((s) => s.lastError);
   const orbitalConfig = useOrbitalStore((s) => s.config);
+  const orbStyle = useDashboardOrbStore((s) => s.style);
   const bodyRef = useRef<HTMLDivElement>(null);
   const {
     chatWidth,
@@ -87,6 +91,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
             <h2 className="dashboard-title">MJ // ACTIVITY</h2>
             <span className="dashboard-uptime">SESSION {uptime}</span>
           </div>
+          <OrbStyleSwitch />
         </header>
 
         <div
@@ -128,23 +133,28 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
             {/* The sphere is the decorative half of this screen; the readouts carry the
                 same state. If it cannot load - the chunk fails, or the machine has no
                 WebGL - say so in its place and keep the panel usable, rather than letting
-                it take the dashboard down. */}
-            <PanelErrorBoundary
-              label="The activity sphere could not start"
-              fallback={(message) => (
-                <div className="sphere-container sphere-unavailable">
-                  <p className="sphere-unavailable-title">Activity sphere unavailable</p>
-                  <p className="sphere-unavailable-detail">{message}</p>
-                  <p className="sphere-unavailable-note">
-                    The readouts on the right are still live.
-                  </p>
-                </div>
-              )}
-            >
-              <Suspense fallback={<div className="sphere-container" aria-hidden="true" />}>
-                <ParticleSphere activity={activity} active config={orbitalConfig} />
-              </Suspense>
-            </PanelErrorBoundary>
+                it take the dashboard down. The voice-core orb, chosen with the switch in
+                the header, takes the sphere's place and is guarded the same way. */}
+            {orbStyle === "voice-core" ? (
+              <VoiceCoreStage activity={activity} />
+            ) : (
+              <PanelErrorBoundary
+                label="The activity sphere could not start"
+                fallback={(message) => (
+                  <div className="sphere-container sphere-unavailable">
+                    <p className="sphere-unavailable-title">Activity sphere unavailable</p>
+                    <p className="sphere-unavailable-detail">{message}</p>
+                    <p className="sphere-unavailable-note">
+                      The readouts on the right are still live.
+                    </p>
+                  </div>
+                )}
+              >
+                <Suspense fallback={<div className="sphere-container" aria-hidden="true" />}>
+                  <ParticleSphere activity={activity} active config={orbitalConfig} />
+                </Suspense>
+              </PanelErrorBoundary>
+            )}
 
 
             <div className="dashboard-stage-status">
