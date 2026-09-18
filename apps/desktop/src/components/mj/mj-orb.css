@@ -1,0 +1,77 @@
+/* Orb style switch (dashboard header) and the voice-core orb's host. Kept out of dashboard.css so
+   the classic dashboard's stylesheet is untouched. The orb's own styles are namespaced `.mjc*`
+   by the engine and cannot leak into the rest of the app. */
+
+.orb-style-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.orb-style-label {
+  margin-right: 0.15rem;
+  font-size: 0.65rem;
+  letter-spacing: 0.2em;
+  color: #475569;
+}
+
+.orb-style-btn {
+  padding: 0.25rem 0.65rem;
+  border: 1px solid #16324f;
+  border-radius: 9999px;
+  background: transparent;
+  color: #7dd3fc;
+  font: inherit;
+  font-size: 0.65rem;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.orb-style-btn:hover {
+  border-color: #38bdf8;
+}
+
+.orb-style-btn.is-active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  color: #e0f2fe;
+}
+
+.orb-style-btn:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+/* Fills the dashboard stage exactly as the classic sphere's container does. */
+.mj-voice-core-host {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.mj-voice-core-host canvas {
+  transition: opacity 400ms ease, filter 400ms ease;
+}
+
+/* The orb has no offline phase, so an unreachable engine reads the way it does on the classic
+   sphere: dimmed and grey, rather than a lively orb that implies MJ is up. Only the artwork is
+   dimmed - the orb's settings panel stays fully readable, so the look can still be tuned while the
+   engine is down. */
+.mj-voice-core-host[data-offline="true"] canvas {
+  opacity: 0.4;
+  filter: grayscale(0.9);
+}
+
+/* The dashboard's state pill sits above the stage, so with the orb's settings panel open it would
+   be drawn straight across the panel's buttons. Fade it out only while the panel is open; the
+   orb's own status readout and the STATE card still carry the state. It stays in the DOM, so
+   screen readers keep announcing changes. */
+.dashboard-stage:has(.mj-voice-core-host) .dashboard-stage-status {
+  transition: opacity 150ms ease;
+}
+
+.dashboard-stage:has(.mjc-panel.open) .dashboard-stage-status {
+  opacity: 0;
+}
