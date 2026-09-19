@@ -51,6 +51,9 @@ logger = logging.getLogger("mj.agent.controller")
 _LAUNCH_VERBS = ("open", "kholo", "khol do", "launch", "start karo", "chalu karo", "chala do")
 """Words that actually ask for an application to be started."""
 
+_CLOSE_VERBS = ("close", "quit", "exit", "band karo", "band kar do", "bandh karo", "bandh kar do")
+"""Words that ask for an application to be closed - the opposite of the above."""
+
 
 def _first_entity(resolved_req: Any, default: str = "") -> str:
     """First named entity the resolver extracted, or `default` when it found none."""
@@ -891,7 +894,12 @@ class AgentController:
         # Last in the cascade on purpose: naming an app only means "launch it" once every
         # rule that could interpret the sentence differently has declined it.
         if route.target_capability == TargetCapability.APPLICATION_CONTROL:
-            return "system.open_application", {"application": _first_entity(resolved_req, default="Notepad")}
+            named_app = _first_entity(resolved_req, default="")
+            # "close notepad" and "notepad band karo" name an app too. Without this they fell through to
+            # the launcher and opened the very thing they asked to close.
+            if named_app and any(verb in text.lower() for verb in _CLOSE_VERBS):
+                return "system.window_control", {"action": "close", "target": named_app}
+            return "system.open_application", {"application": named_app or "Notepad"}
 
         # No keyword or capability matched anything the registry can do. Returning a
         # made-up "system.open_application: Notepad" here used to silently perform an
