@@ -3,10 +3,14 @@
  */
 
 import { useEffect, useCallback, useRef } from "react";
+import { initSessionAuth } from "../services/auth";
 import { wsService } from "../services/websocket";
 import { useChatStore } from "../state/chatStore";
 import type { WSServerMessage } from "../types/api";
 import { getErrorMessage } from "../utils/errors";
+
+/** How long a message waits for the socket to come up before it is reported as not sent. */
+const SEND_WAIT_MS = 4000;
 
 export function useWebSocket() {
   const {
@@ -23,6 +27,7 @@ export function useWebSocket() {
     triggerTaskRefresh,
     isStreaming,
     isLoading,
+    connectionStatus,
   } = useChatStore();
 
   const activeReqIdRef = useRef<string | null>(null);
@@ -122,13 +127,32 @@ export function useWebSocket() {
   );
 
   useEffect(() => {
-    wsService.connect();
+    let cancelled = false;
+
+    // Wait for the session token before the first attempt. An attempt without it is refused, and
+    // used to burn the whole retry budget while the engine was still starting.
+    void initSessionAuth()
+      .catch(() => null)
+      .then(() => {
+        if (!cancelled) {
+          wsService.connect();
+        }
+      });
     const unsubscribe = wsService.onMessage(handleServerMessage);
 
     return () => {
+      cancelled = true;
       unsubscribe();
     };
   }, [handleServerMessage]);
+
+  // The status poll is what notices the engine coming up. If the socket is not open by then (it may
+  // have been trying since before the engine existed), start it now rather than waiting out a backoff.
+  useEffect(() => {
+    if (connectionStatus === "CONNECTED") {
+      wsService.ensureConnected();
+    }
+  }, [connectionStatus]);
 
   const sendStreamingMessage = useCallback(
     (text: string) => {
@@ -143,13 +167,17 @@ export function useWebSocket() {
       // Add user message
       addMessage("user", trimmed);
 
-      try {
-        const reqId = wsService.sendUserInput(trimmed);
-        activeReqIdRef.current = reqId;
-      } catch (err) {
-        setLoading(false);
-        setError(getErrorMessage(err, "Failed to send message over WebSocket"));
-      }
+      // The socket may still be coming up (just after launch, or after a network blip), so give it
+      // a moment instead of failing the message with "connect before sending".
+      void wsService
+        .whenOpen(SEND_WAIT_MS)
+        .then(() => {
+          activeReqIdRef.current = wsService.sendUserInput(trimmed);
+        })
+        .catch((err: unknown) => {
+          setLoading(false);
+          setError(getErrorMessage(err, "Failed to send message over WebSocket"));
+        });
     },
     [addMessage, isStreaming, isLoading, setError, setLoading]
   );

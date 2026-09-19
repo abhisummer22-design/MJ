@@ -102,84 +102,118 @@ impl EngineManager {
         None
     }
 
+    /// How long an engine this app has just spawned gets to report healthy.
+    const READY_TIMEOUT: Duration = Duration::from_secs(15);
+
     /// Spawns the engine background process and begins readiness probing.
     pub fn start_engine(&self, app: &AppHandle) -> Result<(), String> {
-        let mut state = self.0.lock().map_err(|e| e.to_string())?;
+        // The state lock is held for the adoption check only. Adopting a running engine can change
+        // the token the UI has to use, so `get_session_token` must wait for that answer instead of
+        // handing out the generated one. That wait is short: a refused connection is immediate and
+        // a live engine answers within milliseconds.
+        let (port, token) = {
+            let mut state = self.0.lock().map_err(|e| e.to_string())?;
 
-        // An engine is already up (started from a terminal, or left behind by a previous
-        // run). Adopt its token instead of the one generated here: this process only owns
-        // the token for an engine *it* spawns, and using the wrong one made every
-        // authenticated request fail with "Invalid authentication token" while /health
-        // still answered - so the app reported "Engine Offline" and there was no way to
-        // recover from the UI. The engine writes the file for exactly this handoff.
-        if probe_engine_health(state.port, Duration::from_millis(500)) {
-            match find_working_engine_token(state.port) {
-                Some(token) => {
-                    state.token = token;
-                    state.is_ready = true;
-                    return Ok(());
-                }
-                None => {
-                    // Adopting is impossible without the file, and the running engine will
-                    // reject everything this app sends. Say which of the two it is rather
-                    // than leaving a generic auth error on screen.
-                    state.is_ready = false;
-                    return Err(format!(
-                        "An MJ Engine is already running on port {} but this app cannot \
-                         authenticate against it - its session token was not found or is no \
-                         longer valid. Stop that engine and restart MJ.",
-                        state.port
-                    ));
+            // An engine is already up (started from a terminal, or left behind by a previous
+            // run). Adopt its token instead of the one generated here: this process only owns
+            // the token for an engine *it* spawns, and using the wrong one made every
+            // authenticated request fail with "Invalid authentication token" while /health
+            // still answered - so the app reported "Engine Offline" and there was no way to
+            // recover from the UI. The engine writes the file for exactly this handoff.
+            if probe_engine_health(state.port, Duration::from_millis(500)) {
+                match find_working_engine_token(state.port) {
+                    Some(token) => {
+                        state.token = token;
+                        state.is_ready = true;
+                        return Ok(());
+                    }
+                    None => {
+                        // Adopting is impossible without the file, and the running engine will
+                        // reject everything this app sends. Say which of the two it is rather
+                        // than leaving a generic auth error on screen.
+                        state.is_ready = false;
+                        return Err(format!(
+                            "An MJ Engine is already running on port {} but this app cannot \
+                             authenticate against it - its session token was not found or is no \
+                             longer valid. Stop that engine and restart MJ.",
+                            state.port
+                        ));
+                    }
                 }
             }
+
+            (state.port, state.token.clone())
+        };
+
+        // From here the token is final - it is the one the engine we spawn is given - so the lock
+        // is released. It used to be held through the spawn and the whole wait for readiness (up to
+        // 15 seconds), and every `get_session_token` from the UI queued behind it: the window
+        // stalled at launch, and a WebSocket that had asked for the token had used up its retries
+        // by the time it got one.
+        let child = match self.find_engine_target(app) {
+            Some((executable, args)) => {
+                let mut cmd = Command::new(&executable);
+                cmd.args(&args);
+                // The engine resolves .env and data/mj.db relative to its own working directory,
+                // so it must be launched from the monorepo root - not wherever this Rust process
+                // happened to start from (cargo run's CWD is src-tauri, not the repo root).
+                if let Some(root) = find_workspace_root() {
+                    cmd.current_dir(root);
+                }
+                // Must match the exact Settings field name (mj/core/config.py: SESSION_TOKEN) -
+                // pydantic-settings reads env vars by field name, so any other name is silently
+                // ignored and the Python side falls back to generating its own, unrelated token.
+                cmd.env("SESSION_TOKEN", &token);
+                cmd.env("APP_PORT", port.to_string());
+                cmd.env("APP_HOST", "127.0.0.1");
+                cmd.env("APP_ENV", "production");
+                cmd.stdout(Stdio::null());
+                cmd.stderr(Stdio::inherit());
+
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x08000000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+
+                match cmd.spawn() {
+                    Ok(child) => Some(child),
+                    Err(err) => {
+                        return Err(format!(
+                            "Failed to spawn MJ Engine at '{}': {}",
+                            executable.display(),
+                            err
+                        ));
+                    }
+                }
+            }
+            None => None,
+        };
+
+        self.wait_until_ready(port, child, Self::READY_TIMEOUT)
+    }
+
+    /// Records the engine this app spawned, then waits for it to report healthy - without holding
+    /// the state lock while it waits, so the UI can read the token and the status in the meantime.
+    fn wait_until_ready(
+        &self,
+        port: u16,
+        child: Option<Child>,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        if let Some(child) = child {
+            self.0.lock().map_err(|e| e.to_string())?.child = Some(child);
         }
 
-        if let Some((executable, args)) = self.find_engine_target(app) {
-            let mut cmd = Command::new(&executable);
-            cmd.args(&args);
-            // The engine resolves .env and data/mj.db relative to its own working directory,
-            // so it must be launched from the monorepo root - not wherever this Rust process
-            // happened to start from (cargo run's CWD is src-tauri, not the repo root).
-            if let Some(root) = find_workspace_root() {
-                cmd.current_dir(root);
-            }
-            // Must match the exact Settings field name (mj/core/config.py: SESSION_TOKEN) -
-            // pydantic-settings reads env vars by field name, so any other name is silently
-            // ignored and the Python side falls back to generating its own, unrelated token.
-            cmd.env("SESSION_TOKEN", &state.token);
-            cmd.env("APP_PORT", state.port.to_string());
-            cmd.env("APP_HOST", "127.0.0.1");
-            cmd.env("APP_ENV", "production");
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::inherit());
-
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-
-            match cmd.spawn() {
-                Ok(child) => {
-                    state.child = Some(child);
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "Failed to spawn MJ Engine at '{}': {}",
-                        executable.display(),
-                        err
-                    ));
-                }
-            }
-        }
-
-        // Wait up to 15 seconds for readiness
-        let ready = probe_engine_health(state.port, Duration::from_secs(15));
-        state.is_ready = ready;
+        let ready = probe_engine_health(port, timeout);
+        self.0.lock().map_err(|e| e.to_string())?.is_ready = ready;
 
         if !ready {
-            return Err("MJ Engine failed to report healthy status within 15 seconds.".to_string());
+            return Err(format!(
+                "MJ Engine failed to report healthy status within {} seconds.",
+                timeout.as_secs()
+            ));
         }
 
         Ok(())
@@ -288,6 +322,7 @@ pub fn probe_engine_health(port: u16, timeout: Duration) -> bool {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::thread;
 
     /// A stand-in engine that accepts exactly one token, so the adoption path can be
@@ -358,5 +393,79 @@ mod tests {
     #[test]
     fn a_generated_token_is_not_predictable_across_calls() {
         assert_ne!(generate_session_token(), generate_session_token());
+    }
+
+    /// A stand-in for an engine that is still starting: /health answers 503 until `healthy_after`
+    /// has passed, then 200.
+    fn spawn_starting_engine(healthy_after: Duration) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind starting engine");
+        let port = listener.local_addr().unwrap().port();
+        let started = Instant::now();
+
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 1024];
+                let Ok(_) = stream.read(&mut buffer) else {
+                    continue;
+                };
+
+                let response = if started.elapsed() >= healthy_after {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}"
+                } else {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        thread::sleep(Duration::from_millis(50));
+        port
+    }
+
+    #[test]
+    fn waiting_for_the_engine_does_not_hold_the_state_lock() {
+        // The regression: the lock used to be held for the whole wait, so the UI asking for its
+        // session token blocked until the engine was up (or the wait timed out), which stalled the
+        // window at launch.
+        let port = spawn_starting_engine(Duration::from_millis(1500));
+        let manager = Arc::new(EngineManager::new());
+
+        let waiting = {
+            let manager = Arc::clone(&manager);
+            thread::spawn(move || manager.wait_until_ready(port, None, Duration::from_secs(10)))
+        };
+        thread::sleep(Duration::from_millis(300)); // it is inside the readiness probe by now
+
+        let asked_at = Instant::now();
+        let token = manager.0.lock().unwrap().token.clone();
+        let waited = asked_at.elapsed();
+
+        assert!(
+            waited < Duration::from_millis(500),
+            "reading the token waited {:?} for the engine",
+            waited
+        );
+        assert!(!token.is_empty());
+        assert!(
+            !manager.0.lock().unwrap().is_ready,
+            "the engine is not up yet"
+        );
+
+        assert!(waiting.join().unwrap().is_ok());
+        assert!(manager.0.lock().unwrap().is_ready);
+    }
+
+    #[test]
+    fn an_engine_that_never_answers_is_reported_once_the_wait_runs_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener); // nothing is listening any more
+        let manager = EngineManager::new();
+
+        let result = manager.wait_until_ready(port, None, Duration::from_millis(400));
+
+        assert!(result.is_err());
+        assert!(!manager.0.lock().unwrap().is_ready);
     }
 }

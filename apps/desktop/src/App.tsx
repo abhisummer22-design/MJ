@@ -3,6 +3,7 @@ import { useBackendStatus } from "./hooks/useBackendStatus";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { useChatStore } from "./state/chatStore";
 import { api } from "./services/api";
+import { wsService } from "./services/websocket";
 import { AppShell } from "./components/layout/AppShell";
 import { ChatArea } from "./components/chat/ChatArea";
 import { InputBar } from "./components/chat/InputBar";
@@ -96,6 +97,13 @@ export function App() {
     setError(null);
   };
 
+  // The error banner's "Retry" and the header's refresh button. They re-check the engine, and also
+  // bring the WebSocket back if it is down: it used to be left dead until the app was restarted.
+  const handleRefreshStatus = () => {
+    wsService.ensureConnected();
+    void checkStatus();
+  };
+
   const isBusy = isLoading || isStreaming;
 
   return (
@@ -104,7 +112,7 @@ export function App() {
         connectionStatus={connectionStatus}
         backendInfo={backendInfo}
         lastError={lastError}
-        onRefreshStatus={checkStatus}
+        onRefreshStatus={handleRefreshStatus}
         onDismissError={handleDismissError}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenVoice={() => setVoiceOpen((prev) => !prev)}

@@ -7,12 +7,25 @@ import { api } from "./api";
 import { wsService } from "./websocket";
 
 let isInitialized = false;
+let inFlight: Promise<string | null> | null = null;
 
-export async function initSessionAuth(): Promise<string | null> {
+export function initSessionAuth(): Promise<string | null> {
   if (isInitialized && api.getSessionToken()) {
-    return api.getSessionToken();
+    return Promise.resolve(api.getSessionToken());
   }
 
+  // Several callers ask at once on startup (the status poll, the WebSocket, ...). In the desktop app
+  // the answer comes from the Rust side, which can be slow while the engine is starting, so they share
+  // one request instead of each queuing another behind it.
+  if (!inFlight) {
+    inFlight = loadSessionToken().finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
+}
+
+async function loadSessionToken(): Promise<string | null> {
   let token: string | null = null;
 
   // 1. Try Tauri invoke if in Tauri environment
