@@ -1,7 +1,7 @@
 """Risk assessment, side-effect classification, and tool risk metadata registry."""
 
 import re
-from typing import Final
+from typing import Any, Final
 
 from mj.decision.models import RouteDecision, RouteType
 from mj.domain.enums import RiskLevel
@@ -574,12 +574,21 @@ DEFAULT_TOOL_POLICIES: Final[dict[str, ToolPolicy]] = {
 }
 
 
+_DELETE_OPERATIONS = frozenset({"delete", "del", "remove", "erase"})
+"""Values of a file tool's `operation` argument that destroy the source."""
+
+
 def assess_tool_risk(
     tool_name: str | None,
     route_decision: RouteDecision | None = None,
     text_or_target: str = "",
+    arguments: dict[str, Any] | None = None,
 ) -> tuple[RiskLevel, SideEffectType, ToolPolicy | None]:
-    """Determine operational risk and side-effect tier from tool name and route decision."""
+    """Determine operational risk and side-effect tier from tool name and route decision.
+
+    `arguments` are the call's own arguments. The general file tool is one tool for four operations, so
+    what it will do is in `operation`, not in its name and not necessarily in the words of the target.
+    """
     # 1. Direct Tool Policy Lookup
     if tool_name and tool_name in DEFAULT_TOOL_POLICIES:
         policy = DEFAULT_TOOL_POLICIES[tool_name]
@@ -587,7 +596,10 @@ def assess_tool_risk(
         if tool_name in ("system.file_operations", "system.rename_file", "system.copy_file", "system.move_file"):
             t_lower = text_or_target.lower()
             goal_lower = route_decision.goal.lower() if route_decision else ""
-            if any(w in t_lower or w in goal_lower for w in ("delete", "del", "remove", "erase", "hatao", "mitao")):
+            operation = str((arguments or {}).get("operation") or "").strip().lower()
+            if operation in _DELETE_OPERATIONS or any(
+                w in t_lower or w in goal_lower for w in ("delete", "del", "remove", "erase", "hatao", "mitao")
+            ):
                 del_policy = DEFAULT_TOOL_POLICIES["system.delete_file"]
                 return del_policy.risk_level, del_policy.side_effect, del_policy
             if any(w in t_lower or w in goal_lower for w in ("overwrite", "force", "replace", "over write")):

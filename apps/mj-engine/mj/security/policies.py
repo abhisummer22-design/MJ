@@ -28,6 +28,7 @@ class SecurityPolicyEvaluator:
             tool_name=tool_name,
             route_decision=route,
             text_or_target=target,
+            arguments=input_data.action_arguments,
         )
 
         # Apply custom risk override from user policy if defined
