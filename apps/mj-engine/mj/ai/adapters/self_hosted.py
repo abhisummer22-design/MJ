@@ -1,6 +1,7 @@
 """Self-hosted OpenAI-compatible AI adapter with Tailscale support."""
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -12,7 +13,11 @@ from mj.ai.base import (
     AIProvider,
     AIRequest,
     AIResponse,
+    AIStreamEvent,
+    AIToolCall,
     ChatMessagePayload,
+    TextDelta,
+    ToolCallsReady,
 )
 from mj.ai.capabilities import DiscoveredModel, classify_model
 from mj.core.config import Settings, get_settings
@@ -24,6 +29,7 @@ from mj.core.errors import (
     AIRequestException,
     AIServerErrorException,
     AITimeoutException,
+    AIToolsUnsupportedException,
 )
 from mj.core.logging import get_logger
 
@@ -32,6 +38,142 @@ logger = get_logger("mj.ai.self_hosted")
 # (base_url, model) pairs whose endpoint rejected `reasoning_effort`. Remembered for the life of the
 # process, so a model that cannot take the hint costs one failed round trip, once, instead of one per message.
 _REASONING_HINT_REJECTED: set[tuple[str, str]] = set()
+
+# (base_url, model) pairs that refused a request with `tools` because the model cannot call functions.
+# Remembered for the same reason: asking again on every message would only repeat the refusal.
+_TOOLS_UNSUPPORTED: set[tuple[str, str]] = set()
+
+# What endpoints say when a model cannot do function calling. Ollama: "... does not support tools";
+# vLLM: "auto tool choice requires --enable-auto-tool-choice"; others word it as "tool calling is not ...".
+_TOOLS_UNSUPPORTED_MARKERS = (
+    "does not support tools",
+    "does not support tool",
+    "does not support function",
+    "not support tool",
+    "tool calling is not",
+    "tool use is not",
+    "function calling is not",
+    "tools is not supported",
+    "tools are not supported",
+    "tools not supported",
+    "enable-auto-tool-choice",
+    "tool choice requires",
+)
+
+
+def _says_tools_unsupported(detail: str) -> bool:
+    lowered = detail.lower()
+    return any(marker in lowered for marker in _TOOLS_UNSUPPORTED_MARKERS)
+
+
+def _is_gemini_3(base_url: str, model: str) -> bool:
+    """Whether this is a Gemini 3 model on Google's own OpenAI-compatible endpoint."""
+    return "generativelanguage.googleapis.com" in base_url and model.removeprefix("models/").startswith("gemini-3")
+
+
+def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
+    """The arguments of one function call as a dict, or an explanation of why they could not be read.
+
+    Endpoints send them as a JSON string (OpenAI, Ollama, Groq) or, occasionally, already as an object.
+    """
+    if raw is None or raw == "":
+        return {}, None
+    if isinstance(raw, dict):
+        return raw, None
+    if not isinstance(raw, str):
+        return {}, f"arguments were a {type(raw).__name__}, not a JSON object"
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as err:
+        return {}, f"arguments were not valid JSON ({err.msg})"
+    if not isinstance(parsed, dict):
+        return {}, "arguments were valid JSON but not an object"
+    return parsed, None
+
+
+def _tool_call_from_message(raw: Any) -> AIToolCall | None:
+    """One entry of a message's `tool_calls`, or None when it names no function."""
+    if not isinstance(raw, dict):
+        return None
+    function = raw.get("function")
+    if not isinstance(function, dict):
+        return None
+    name = str(function.get("name") or "").strip()
+    if not name:
+        return None
+    arguments, error = _parse_tool_arguments(function.get("arguments"))
+    return AIToolCall(id=str(raw.get("id") or ""), name=name, arguments=arguments, error=error)
+
+
+class _ToolCallAccumulator:
+    """Reassembles the function calls a streamed reply spreads over many chunks.
+
+    OpenAI sends a call in pieces: the id and name first, then the JSON arguments in fragments, all under
+    one `index`. Ollama sends each call whole. Gemini's OpenAI layer sends whole calls too, and several
+    parallel calls can arrive under the same index, with no id to tell them apart. So `index` alone cannot
+    say where one call ends and the next begins; see `_starts_new_call`.
+    """
+
+    def __init__(self) -> None:
+        self._calls: list[dict[str, str]] = []
+        self._by_index: dict[int, dict[str, str]] = {}
+
+    @staticmethod
+    def _is_finished(arguments: str) -> bool:
+        """Whether the arguments received so far are a whole JSON object (or nothing yet: a call without any)."""
+        if not arguments.strip():
+            return True
+        try:
+            return isinstance(json.loads(arguments), dict)
+        except json.JSONDecodeError:
+            return False
+
+    def _starts_new_call(self, current: dict[str, str], name: str, call_id: str) -> bool:
+        if call_id and current["id"]:
+            return call_id != current["id"]
+        if name and current["name"]:
+            # Some servers repeat the name on every fragment of one call, which is not a new call: its
+            # arguments are still unfinished. A name arriving after complete arguments is.
+            return self._is_finished(current["arguments"])
+        return False
+
+    def feed(self, delta: Any) -> None:
+        """Take in one entry of a chunk's `delta.tool_calls`."""
+        if not isinstance(delta, dict):
+            return
+        index = delta.get("index")
+        index = index if isinstance(index, int) else 0
+        function = delta.get("function")
+        function = function if isinstance(function, dict) else {}
+        name = str(function.get("name") or "")
+        call_id = str(delta.get("id") or "")
+        fragment = function.get("arguments")
+        if isinstance(fragment, dict):
+            fragment = json.dumps(fragment)
+        elif not isinstance(fragment, str):
+            fragment = ""
+
+        current = self._by_index.get(index)
+        if current is not None and self._starts_new_call(current, name, call_id):
+            current = None
+        if current is None:
+            current = {"id": call_id, "name": name, "arguments": ""}
+            self._calls.append(current)
+            self._by_index[index] = current
+        else:
+            current["id"] = current["id"] or call_id
+            current["name"] = current["name"] or name
+        current["arguments"] += fragment
+
+    def finish(self) -> list[AIToolCall]:
+        """The calls received, in order. Anything that never got a function name is dropped."""
+        finished: list[AIToolCall] = []
+        for entry in self._calls:
+            if not entry["name"].strip():
+                continue
+            arguments, error = _parse_tool_arguments(entry["arguments"])
+            finished.append(AIToolCall(id=entry["id"], name=entry["name"].strip(), arguments=arguments, error=error))
+        return finished
 
 
 class SelfHostedAIAdapter(AIProvider):
@@ -147,12 +289,38 @@ class SelfHostedAIAdapter(AIProvider):
         }
         if norm_req.max_tokens:
             payload["max_tokens"] = norm_req.max_tokens
+        if norm_req.tools:
+            if (self.base_url, str(payload["model"])) in _TOOLS_UNSUPPORTED:
+                raise AIToolsUnsupportedException(
+                    f"Model '{payload['model']}' at {self.base_url} has already refused tool calling."
+                )
+            payload["tools"] = norm_req.tools
+            if norm_req.tool_choice is not None:
+                payload["tool_choice"] = norm_req.tool_choice
         if norm_req.extra:
             payload.update(norm_req.extra)
         payload["stream"] = stream  # the caller's mode is not something `extra` may flip
+        if _is_gemini_3(self.base_url, str(payload["model"])):
+            # Google: "keep the temperature at its default of 1.0. Setting it below 1.0 may lead to
+            # unexpected behavior, such as looping or degraded performance". So it is not sent at all.
+            payload.pop("temperature", None)
         if self._should_send_reasoning_hint(payload, norm_req):
             payload["reasoning_effort"] = self.reasoning_effort
         return payload
+
+    def _rejection_for(self, payload: dict[str, Any], detail: str) -> AIRequestException:
+        """The exception for a 400/422 the reasoning-hint retry did not explain."""
+        if payload.get("tools") and _says_tools_unsupported(detail):
+            _TOOLS_UNSUPPORTED.add((self.base_url, str(payload["model"])))
+            logger.warning(
+                "AI endpoint %s says model '%s' cannot call functions (%s); not offering tools to it again.",
+                self.base_url,
+                payload["model"],
+                detail,
+            )
+            return AIToolsUnsupportedException(f"AI provider does not support tool calling: {detail}")
+        logger.error("AI provider rejected request: %s", detail)
+        return AIRequestException(f"AI provider rejected request: {detail}")
 
     def _should_send_reasoning_hint(self, payload: dict[str, Any], norm_req: AIRequest) -> bool:
         if not self.reasoning_effort or "reasoning_effort" in norm_req.extra:
@@ -217,8 +385,7 @@ class SelfHostedAIAdapter(AIProvider):
                             payload = self._build_payload(norm_req, stream=False)
                             attempt -= 1
                             continue
-                        logger.error("AI provider rejected request: %s", error_detail)
-                        raise AIRequestException(f"AI provider rejected request: {error_detail}")
+                        raise self._rejection_for(payload, error_detail)
 
                     if resp.status_code >= 500:
                         if attempt <= self.max_retries:
@@ -256,11 +423,18 @@ class SelfHostedAIAdapter(AIProvider):
                     finish_reason = choice.get("finish_reason")
                     model = data.get("model", norm_req.model)
                     usage = data.get("usage")
+                    raw_calls = message.get("tool_calls")
+                    tool_calls = [
+                        call
+                        for call in (_tool_call_from_message(raw) for raw in raw_calls or [])
+                        if call is not None
+                    ]
 
                     return AIResponse(
                         content=content,
                         model=model,
                         finish_reason=finish_reason,
+                        tool_calls=tool_calls,
                         usage=usage,
                         raw_metadata={"id": data.get("id"), "created": data.get("created")},
                     )
@@ -294,7 +468,19 @@ class SelfHostedAIAdapter(AIProvider):
                 await client.aclose()
 
     async def stream(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AsyncIterator[str]:
-        """Stream tokens from self-hosted model using Server-Sent Events (SSE)."""
+        """Stream tokens from self-hosted model using Server-Sent Events (SSE).
+
+        Text only. A request that offers `tools` belongs on `stream_events`, which also reports the calls.
+        """
+        async with contextlib.aclosing(self.stream_events(request, **kwargs)) as events:
+            async for event in events:
+                if isinstance(event, TextDelta):
+                    yield event.text
+
+    async def stream_events(
+        self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any
+    ) -> AsyncIterator[AIStreamEvent]:
+        """Stream the answer as text deltas, then the function calls the model asked for, if any."""
         norm_req = self._normalize_request(request, **kwargs)
         url = self._get_chat_url()
         headers = self._get_headers()
@@ -309,15 +495,21 @@ class SelfHostedAIAdapter(AIProvider):
             for _ in range(2):
                 payload = self._build_payload(norm_req, stream=True)
                 async with client.stream("POST", url, json=payload, headers=headers) as response:
-                    if response.status_code in (400, 422) and self._hint_was_ours(payload, norm_req):
+                    if response.status_code in (400, 422):
                         await response.aread()
-                        self._remember_hint_rejected(payload, response.text[:200])
-                        continue
+                        detail = response.text[:200]
+                        if self._hint_was_ours(payload, norm_req):
+                            self._remember_hint_rejected(payload, detail)
+                            continue
+                        if payload.get("tools") and _says_tools_unsupported(detail):
+                            raise self._rejection_for(payload, detail)
+                        raise AIRequestException(f"AI provider streaming error ({response.status_code}): {detail}")
                     if response.status_code in (401, 403):
                         raise AIAuthException("AI provider authentication failed during stream.")
                     if response.status_code >= 400:
                         raise AIRequestException(f"AI provider streaming error ({response.status_code})")
 
+                    tool_calls = _ToolCallAccumulator()
                     async for line in response.aiter_lines():
                         if not line:
                             continue
@@ -332,11 +524,17 @@ class SelfHostedAIAdapter(AIProvider):
                                     if choices[0].get("finish_reason"):
                                         self.last_stream_finish_reason = choices[0]["finish_reason"]
                                     delta = choices[0].get("delta", {})
+                                    for tool_delta in delta.get("tool_calls") or []:
+                                        tool_calls.feed(tool_delta)
                                     token = delta.get("content", "")
                                     if token:
-                                        yield token
+                                        yield TextDelta(token)
                             except json.JSONDecodeError:
                                 continue
+
+                    finished_calls = tool_calls.finish()
+                    if finished_calls:
+                        yield ToolCallsReady(finished_calls)
                 return
         except (httpx.ConnectError, httpx.NetworkError) as err:
             raise AIEndpointUnreachableException(f"Stream disconnected: {err}") from err

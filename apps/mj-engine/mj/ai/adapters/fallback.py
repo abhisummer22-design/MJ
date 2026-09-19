@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from typing import Any
 
-from mj.ai.base import AIHealthStatus, AIProvider, AIRequest, AIResponse
+from mj.ai.base import AIHealthStatus, AIProvider, AIRequest, AIResponse, AIStreamEvent
 from mj.core.errors import AIEndpointUnreachableException, AIException
 from mj.core.logging import get_logger
 
@@ -70,6 +70,32 @@ class FallbackAIAdapter(AIProvider):
                     # restarting on another provider now would duplicate/garble the response,
                     # so surface the failure instead of silently retrying elsewhere.
                     logger.error("AI provider '%s' failed mid-stream after yielding tokens.", name)
+                    raise
+                logger.warning("AI provider '%s' unavailable (%s); trying next fallback.", name, exc)
+                continue
+        raise last_exc or AIEndpointUnreachableException("All configured AI providers are unreachable.")
+
+    async def stream_events(
+        self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any
+    ) -> AsyncIterator[AIStreamEvent]:
+        """`stream`, but reporting function calls as well as text.
+
+        A candidate that cannot do function calling (or is down) is skipped exactly like an unreachable one,
+        as long as it has not yet said anything: the next candidate may well be able to.
+        """
+        last_exc: Exception | None = None
+        for name, provider in self._candidates:
+            yielded = False
+            try:
+                async for event in provider.stream_events(self._request_for(provider, request), **kwargs):
+                    yielded = True
+                    yield event
+                self.last_stream_finish_reason = getattr(provider, "last_stream_finish_reason", None)
+                return
+            except AIException as exc:
+                last_exc = exc
+                if yielded:
+                    logger.error("AI provider '%s' failed mid-stream after yielding output.", name)
                     raise
                 logger.warning("AI provider '%s' unavailable (%s); trying next fallback.", name, exc)
                 continue

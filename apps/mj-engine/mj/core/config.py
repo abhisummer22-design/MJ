@@ -100,8 +100,11 @@ class Settings(BaseSettings):
     )
     AI_GROQ_MODEL: str = Field(default="openai/gpt-oss-120b", description="Groq fallback model identifier")
     AI_GROQ_REASONING_EFFORT: str | None = Field(
-        default=None,
-        description="Overrides AI_REASONING_EFFORT for Groq. Unset inherits it; empty sends nothing to Groq.",
+        default="low",
+        description=(
+            "Overrides AI_REASONING_EFFORT for Groq, whose gpt-oss models take low, medium or high but not "
+            "'none'. Empty sends nothing to Groq."
+        ),
     )
 
     AI_GEMINI_API_KEY: str | None = Field(default=None, description="API key for Google Gemini fallback")
@@ -111,17 +114,41 @@ class Settings(BaseSettings):
     )
     AI_GEMINI_MODEL: str = Field(default="gemini-3.6-flash", description="Gemini fallback model identifier")
     AI_GEMINI_REASONING_EFFORT: str | None = Field(
-        default=None,
-        description="Overrides AI_REASONING_EFFORT for Gemini. Unset inherits it; empty sends nothing to Gemini.",
+        default="low",
+        description=(
+            "Overrides AI_REASONING_EFFORT for Gemini. Gemini 3 and 2.5 Pro cannot turn thinking off, and "
+            "the OpenAI layer refuses 'none' for them, so 'low' - the least every current model accepts - "
+            "is the default. Empty sends nothing to Gemini."
+        ),
     )
 
     AI_PROVIDER_ORDER: str = Field(
         default="primary,groq,gemini",
         description=(
-            "Comma-separated try-order for AI providers, e.g. 'gemini,groq,primary' to try "
+            "Comma-separated try-order for AI providers, e.g. 'gemini,primary' to try "
             "Gemini first. 'primary' names the local self-hosted gateway slot specifically - "
             "it's a fixed identifier, not a claim about position. A named provider with no "
             "key configured (groq/gemini) is skipped; unknown names are ignored."
+        ),
+    )
+
+    # Text-chat tool calling (mj.agent.llm_turn)
+    AGENT_LLM_ROUTING: str = Field(
+        default="auto",
+        description=(
+            "Whether the AI model chooses which PC tool to run for a chat message, the way voice already does. "
+            "'auto' uses it whenever an AI endpoint is configured, 'on' forces it, 'off' keeps the keyword "
+            "router only. If the model cannot be reached in time, or cannot call functions, the keyword "
+            "router handles the message either way."
+        ),
+    )
+    AGENT_LLM_ROUTER_TIMEOUT: float = Field(
+        default=12.0,
+        ge=1.0,
+        le=120.0,
+        description=(
+            "Seconds to wait for the model's first word before falling back to the keyword router. A local "
+            "model that has been unloaded can take longer than this to wake up; a control command should not."
         ),
     )
 

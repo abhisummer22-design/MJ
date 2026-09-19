@@ -122,6 +122,22 @@ class AIRequestException(AIException):
         super().__init__(code="AI_REQUEST_FAILED", message=message, status_code=400, extra=extra)
 
 
+class AIToolsUnsupportedException(AIRequestException):
+    """Exception when the AI endpoint or model cannot do function calling.
+
+    A subclass of AIRequestException so a caller that does not care why a request was refused still
+    handles it; a caller that offers tools as an optional extra can catch this one and carry on without.
+    """
+
+    def __init__(
+        self,
+        message: str = "This AI model does not support tool calling",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message=message, extra=extra)
+        self.code = "AI_TOOLS_UNSUPPORTED"
+
+
 class AIConfigException(AIException):
     """Exception when AI provider configuration is missing or invalid."""
 

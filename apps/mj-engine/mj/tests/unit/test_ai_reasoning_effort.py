@@ -258,10 +258,12 @@ def settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **overrides)
 
 
-def test_reasoning_is_skipped_by_default_for_every_provider():
+def test_the_local_model_skips_thinking_and_the_cloud_ones_ask_for_the_least_they_accept():
+    """Gemini 3 cannot turn thinking off and its OpenAI layer refuses "none" for it; Groq's gpt-oss has no "none"
+    either. Both take "low", and asking for that costs no failed round trip the first time."""
     s = settings()
 
-    assert [s.reasoning_effort_for(name) for name in ("primary", "groq", "gemini")] == ["none", "none", "none"]
+    assert [s.reasoning_effort_for(name) for name in ("primary", "groq", "gemini")] == ["none", "low", "low"]
 
 
 def test_a_provider_setting_wins_and_empty_means_send_that_provider_nothing():
@@ -283,14 +285,27 @@ def test_the_provider_factory_hands_each_provider_its_own_value():
         AI_GROQ_API_KEY="groq-key",
         AI_GEMINI_API_KEY="gemini-key",
         AI_REASONING_EFFORT="none",
-        AI_GEMINI_REASONING_EFFORT="low",
+        AI_GROQ_REASONING_EFFORT="medium",
+        AI_GEMINI_REASONING_EFFORT="minimal",
     )
 
     provider = get_ai_provider(s)
 
     assert isinstance(provider, FallbackAIAdapter)
     efforts = {name: adapter.reasoning_effort for name, adapter in provider._candidates}
-    assert efforts == {"primary": "none", "groq": "none", "gemini": "low"}
+    assert efforts == {"primary": "none", "groq": "medium", "gemini": "minimal"}
+
+
+def test_the_provider_factory_uses_the_cloud_defaults_when_nothing_is_set():
+    s = settings(AI_BASE_URL=BASE, AI_GEMINI_API_KEY="gemini-key", AI_PROVIDER_ORDER="gemini,primary")
+
+    provider = get_ai_provider(s)
+
+    assert isinstance(provider, FallbackAIAdapter)
+    assert [(name, adapter.reasoning_effort) for name, adapter in provider._candidates] == [
+        ("gemini", "low"),
+        ("primary", "none"),
+    ]
 
 
 def test_a_single_provider_is_returned_directly_with_its_value():

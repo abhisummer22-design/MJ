@@ -2,9 +2,12 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from mj.core.errors import AIToolsUnsupportedException
 
 
 class ChatMessagePayload(BaseModel):
@@ -22,7 +25,45 @@ class AIRequest(BaseModel):
     temperature: float = Field(default=0.7, description="Sampling temperature")
     max_tokens: int | None = Field(default=None, description="Maximum tokens to generate")
     stream: bool = Field(default=False, description="Enable streaming mode")
+    tools: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="OpenAI-style function specs the model may call: {'type': 'function', 'function': {...}}",
+    )
+    tool_choice: str | dict[str, Any] | None = Field(
+        default=None,
+        description="How the model may use `tools`: 'auto', 'none', 'required' or a specific function",
+    )
     extra: dict[str, Any] = Field(default_factory=dict, description="Provider-specific options")
+
+
+class AIToolCall(BaseModel):
+    """One function call the model asked for."""
+
+    id: str = Field(default="", description="Provider-assigned call id, when it gave one")
+    name: str = Field(..., description="Function name exactly as the model returned it")
+    arguments: dict[str, Any] = Field(default_factory=dict, description="Parsed JSON arguments")
+    error: str | None = Field(
+        default=None,
+        description="Set when the arguments could not be parsed. Such a call must not be executed.",
+    )
+
+
+@dataclass(frozen=True)
+class TextDelta:
+    """A piece of the model's visible answer."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolCallsReady:
+    """The model finished its turn by asking for these function calls."""
+
+    calls: list[AIToolCall]
+
+
+AIStreamEvent = TextDelta | ToolCallsReady
+"""What `AIProvider.stream_events` yields: text as it arrives, then at most one batch of tool calls."""
 
 
 class AIResponse(BaseModel):
@@ -31,6 +72,7 @@ class AIResponse(BaseModel):
     content: str = Field(..., description="Generated text content from the assistant")
     model: str = Field(..., description="Model identifier that produced the response")
     finish_reason: str | None = Field(default=None, description="Reason generation finished")
+    tool_calls: list[AIToolCall] = Field(default_factory=list, description="Function calls the model asked for")
     usage: dict[str, Any] | None = Field(
         default=None,
         description=(
@@ -79,6 +121,19 @@ class AIProvider(ABC):
             Token chunks as strings.
         """
         raise NotImplementedError
+
+    async def stream_events(
+        self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any
+    ) -> AsyncIterator[AIStreamEvent]:
+        """Stream the model's answer as text deltas, then any function calls it asked for.
+
+        The default suits a provider with no function calling: it streams plain text, and refuses a
+        request that offers tools rather than silently answering as though none had been offered.
+        """
+        if isinstance(request, AIRequest) and request.tools:
+            raise AIToolsUnsupportedException(f"{type(self).__name__} does not support tool calling.")
+        async for token in self.stream(request, **kwargs):
+            yield TextDelta(token)
 
     @abstractmethod
     async def health_check(self) -> AIHealthStatus:
