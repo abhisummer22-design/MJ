@@ -60,17 +60,17 @@ Run all three before believing anything works:
 ```bash
 cd apps/mj-engine && uv run pytest -q
 ```
-→ 1152 passed, 8 skipped
+→ 1324 passed without `mj/tests/manual` (unit 1232, integration + e2e 92)
 
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
 ```
-→ 145 passed, typecheck clean, build clean
+→ 236 passed, typecheck clean, build clean
 
 ```bash
 cd apps/desktop/src-tauri && cargo test
 ```
-→ 5 passed
+→ 7 passed
 
 ### The pytest trap that CI catches and local runs do not
 
@@ -145,6 +145,46 @@ One consequence worth knowing: the sphere (`ParticleSphere`, still lazy-loaded) 
 always `active`, since there is no closed state that would otherwise stop its render loop.
 §5.3's "expensive-when-open, free-when-closed" framing no longer applies - it is simply
 always on for the life of the session.
+
+### 4.5 Text chat: the AI model chooses the tool (and what that took to get right)
+
+Before, text chat routed commands with a keyword cascade (`AgentController._resolve_tool_and_args`). On 41
+everyday commands it got 17 right, ran the wrong tool or arguments for 7 (`close notepad` *opened* it) and
+answered 17 with a chat reply, and even a correct route ended in "All 1 task step(s) completed", never showing
+the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, so text chat now does the same.
+
+- **Where:** `mj/agent/llm_turn.py` (the turn), `mj/agent/llm_tools.py` (what the model may call), opened
+  from `api/routes/ws.py` before the keyword router. One streaming request carries a 16-tool catalogue: if the
+  model just answers, that is the reply; if it asks for tools they run through the same `AgentLoop`
+  (permission, confirmation, verification, recovery), then the model words the real outcome. The keyword
+  router is still the fallback when the model is off, unreachable, cannot call functions, or is slower than
+  `AGENT_LLM_ROUTER_TIMEOUT`. Switch: `AGENT_LLM_ROUTING` (`auto`/`on`/`off`; off under `APP_ENV=test`).
+- **The catalogue is deliberately small.** The registry has 48 tools, mostly aliases (~15k tokens; a local
+  model has 4k of context). The model gets one tool per capability, schemas flattened for Gemini's strictness,
+  and never gets to set backend-only arguments (`overwrite_authorized`, `force`, `dry_run`...): `prepare_llm_call`
+  strips them and sends any delete to `system.delete_file`, which asks first.
+- **Do not "simplify" how history reaches the model.** Measured on local Qwen3 with simulated tools: 41/43
+  commands right one at a time, but only **8/28 in a conversation**. After two text-only action replies in the
+  history ("Calculator khul gaya") it stopped calling tools and answered "band kar diya" in words for the
+  rest. Marking such replies with a `[MJ used tool]` note made it worse (it wrote the note itself). What works
+  (28/28, then 56/56 on two more runs): action replies are saved with `actions` metadata,
+  `history_for_model` takes them and their commands out of what the model reads and adds a short note of what
+  was done, and each request ends with a reminder to call the function. Any change here needs the multi-turn
+  check, not a single command.
+- **Latency:** the follow-up request repeats the tool request's prompt with `tool_choice="none"`, so Ollama
+  keeps its KV cache: the decision went from 3.2 s to 1.2 s. A request that starts differently pays ~2 s.
+- **Not verified live: Gemini.** There is no key on the development laptop. Docs say Gemini 3 refuses
+  `reasoning_effort="none"`, hence the `low` default for Gemini and Groq, and advise against a temperature
+  below 1.0 on Gemini 3, so the adapter does not send one there. Run
+  `uv run python scripts/check_ai.py gemini` on the PC after adding the key; it tests chat, function calling
+  and streamed function calling, and never prints the key. Settings now has "Which AI answers first" (the
+  default order asks the local model first, so a Gemini key alone is only a backup).
+- **Known gaps:** approving a confirmation (`POST /confirmations/{id}/approve`) only marks the row, nothing
+  resumes the task, so deletes and overwrites can be asked for but never complete. No tools exist for Wi-Fi,
+  Bluetooth, screenshots, locking or shutting down (the model says so instead of guessing). The keyword
+  router still has its own wrong routes; a message is only sent there when the model cannot be used.
+- **Security fix that came with it:** `system.file_operations` with `operation: delete` was ALLOWed without
+  confirmation (only the words of the target were checked). `assess_tool_risk` now reads `operation`.
 
 ### 4.4 `docs/SESSION_SHEET.md` is stale
 
