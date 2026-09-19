@@ -49,6 +49,7 @@ def _build_candidate(name: str, app_settings: Settings, timeout: int) -> AIProvi
             default_model=app_settings.AI_MODEL,
             timeout=timeout,
             max_retries=app_settings.AI_MAX_RETRIES,
+            reasoning_effort=app_settings.reasoning_effort_for("primary"),
         )
     if name == "groq":
         if not (app_settings.AI_GROQ_API_KEY and app_settings.AI_GROQ_API_KEY.strip()):
@@ -59,6 +60,7 @@ def _build_candidate(name: str, app_settings: Settings, timeout: int) -> AIProvi
             default_model=app_settings.AI_GROQ_MODEL,
             timeout=timeout,
             max_retries=app_settings.AI_MAX_RETRIES,
+            reasoning_effort=app_settings.reasoning_effort_for("groq"),
         )
     if name == "gemini":
         if not (app_settings.AI_GEMINI_API_KEY and app_settings.AI_GEMINI_API_KEY.strip()):
@@ -69,6 +71,7 @@ def _build_candidate(name: str, app_settings: Settings, timeout: int) -> AIProvi
             default_model=app_settings.AI_GEMINI_MODEL,
             timeout=timeout,
             max_retries=app_settings.AI_MAX_RETRIES,
+            reasoning_effort=app_settings.reasoning_effort_for("gemini"),
         )
     return None  # unrecognized name in AI_PROVIDER_ORDER - ignored rather than failing
 

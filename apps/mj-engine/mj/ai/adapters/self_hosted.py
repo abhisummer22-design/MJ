@@ -29,6 +29,10 @@ from mj.core.logging import get_logger
 
 logger = get_logger("mj.ai.self_hosted")
 
+# (base_url, model) pairs whose endpoint rejected `reasoning_effort`. Remembered for the life of the
+# process, so a model that cannot take the hint costs one failed round trip, once, instead of one per message.
+_REASONING_HINT_REJECTED: set[tuple[str, str]] = set()
+
 
 class SelfHostedAIAdapter(AIProvider):
     """Adapter for connecting to self-hosted LLM endpoints over Tailscale or local networks."""
@@ -41,6 +45,7 @@ class SelfHostedAIAdapter(AIProvider):
         timeout: int | None = None,
         max_retries: int | None = None,
         client: httpx.AsyncClient | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         settings: Settings = get_settings()
         if base_url is not None:
@@ -57,6 +62,12 @@ class SelfHostedAIAdapter(AIProvider):
         self.timeout = timeout if timeout is not None else settings.AI_TIMEOUT
         self.max_retries = max_retries if max_retries is not None else settings.AI_MAX_RETRIES
         self._custom_client = client
+        self.reasoning_effort = (reasoning_effort or "").strip().lower() or None
+        """`reasoning_effort` sent with every request ('none' skips a reasoning model's hidden thinking pass).
+
+        None sends nothing. Unlike the other options it is not read from settings here: `get_ai_provider`
+        decides it per provider, so an adapter built directly behaves exactly as it always did.
+        """
         self.last_stream_finish_reason: str | None = None
         """Finish reason of the most recent ``stream()`` call.
 
@@ -123,22 +134,57 @@ class SelfHostedAIAdapter(AIProvider):
             )
         raise AIRequestException("Invalid request format provided to AI provider.")
 
+    def _build_payload(self, norm_req: AIRequest, *, stream: bool) -> dict[str, Any]:
+        """The request body, built in one place so generate() and stream() cannot drift apart.
+
+        They did: stream() used to drop `AIRequest.extra` entirely, so nothing could ever be
+        passed through on the streaming path that real chat replies use.
+        """
+        payload: dict[str, Any] = {
+            "model": norm_req.model or self.default_model,
+            "messages": [m.model_dump() for m in norm_req.messages],
+            "temperature": norm_req.temperature,
+        }
+        if norm_req.max_tokens:
+            payload["max_tokens"] = norm_req.max_tokens
+        if norm_req.extra:
+            payload.update(norm_req.extra)
+        payload["stream"] = stream  # the caller's mode is not something `extra` may flip
+        if self._should_send_reasoning_hint(payload, norm_req):
+            payload["reasoning_effort"] = self.reasoning_effort
+        return payload
+
+    def _should_send_reasoning_hint(self, payload: dict[str, Any], norm_req: AIRequest) -> bool:
+        if not self.reasoning_effort or "reasoning_effort" in norm_req.extra:
+            return False  # nothing configured, or the caller chose its own value
+        return (self.base_url, str(payload["model"])) not in _REASONING_HINT_REJECTED
+
+    def _hint_was_ours(self, payload: dict[str, Any], norm_req: AIRequest) -> bool:
+        """Whether `reasoning_effort` in this payload is the adapter's own, not something the caller asked for."""
+        return (
+            bool(self.reasoning_effort)
+            and "reasoning_effort" not in norm_req.extra
+            and payload.get("reasoning_effort") == self.reasoning_effort
+        )
+
+    def _remember_hint_rejected(self, payload: dict[str, Any], detail: str) -> None:
+        _REASONING_HINT_REJECTED.add((self.base_url, str(payload["model"])))
+        logger.warning(
+            "AI endpoint %s rejected reasoning_effort=%s for model '%s' (%s); retrying without it and "
+            "not sending it to this model again.",
+            self.base_url,
+            self.reasoning_effort,
+            payload["model"],
+            detail,
+        )
+
     async def generate(self, request: AIRequest | str | list[dict[str, Any]], **kwargs: Any) -> AIResponse:
         """Generate response from self-hosted model with bounded retries."""
         norm_req = self._normalize_request(request, **kwargs)
         url = self._get_chat_url()
         headers = self._get_headers()
 
-        payload = {
-            "model": norm_req.model or self.default_model,
-            "messages": [m.model_dump() for m in norm_req.messages],
-            "temperature": norm_req.temperature,
-            "stream": False,
-        }
-        if norm_req.max_tokens:
-            payload["max_tokens"] = norm_req.max_tokens
-        if norm_req.extra:
-            payload.update(norm_req.extra)
+        payload = self._build_payload(norm_req, stream=False)
 
         client = self._get_client()
         should_close = self._custom_client is None
@@ -164,6 +210,13 @@ class SelfHostedAIAdapter(AIProvider):
 
                     if resp.status_code in (400, 422):
                         error_detail = resp.text[:200]
+                        if self._hint_was_ours(payload, norm_req):
+                            # The one thing this request had that a plain one does not is our own hint,
+                            # so try again without it before calling the request bad. Not a failed attempt.
+                            self._remember_hint_rejected(payload, error_detail)
+                            payload = self._build_payload(norm_req, stream=False)
+                            attempt -= 1
+                            continue
                         logger.error("AI provider rejected request: %s", error_detail)
                         raise AIRequestException(f"AI provider rejected request: {error_detail}")
 
@@ -247,44 +300,44 @@ class SelfHostedAIAdapter(AIProvider):
         headers = self._get_headers()
         self.last_stream_finish_reason = None
 
-        payload = {
-            "model": norm_req.model or self.default_model,
-            "messages": [m.model_dump() for m in norm_req.messages],
-            "temperature": norm_req.temperature,
-            "stream": True,
-        }
-        if norm_req.max_tokens:
-            payload["max_tokens"] = norm_req.max_tokens
-
         client = self._get_client()
         should_close = self._custom_client is None
 
         try:
-            async with client.stream("POST", url, json=payload, headers=headers) as response:
-                if response.status_code in (401, 403):
-                    raise AIAuthException("AI provider authentication failed during stream.")
-                if response.status_code >= 400:
-                    raise AIRequestException(f"AI provider streaming error ({response.status_code})")
-
-                async for line in response.aiter_lines():
-                    if not line:
+            # At most twice: with the reasoning hint, then without it if the endpoint refused it. A refusal
+            # arrives as an HTTP error before any token, so nothing has been yielded when we go round again.
+            for _ in range(2):
+                payload = self._build_payload(norm_req, stream=True)
+                async with client.stream("POST", url, json=payload, headers=headers) as response:
+                    if response.status_code in (400, 422) and self._hint_was_ours(payload, norm_req):
+                        await response.aread()
+                        self._remember_hint_rejected(payload, response.text[:200])
                         continue
-                    if line.startswith("data: "):
-                        data_str = line[6:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk_data = json.loads(data_str)
-                            choices = chunk_data.get("choices", [])
-                            if choices:
-                                if choices[0].get("finish_reason"):
-                                    self.last_stream_finish_reason = choices[0]["finish_reason"]
-                                delta = choices[0].get("delta", {})
-                                token = delta.get("content", "")
-                                if token:
-                                    yield token
-                        except json.JSONDecodeError:
+                    if response.status_code in (401, 403):
+                        raise AIAuthException("AI provider authentication failed during stream.")
+                    if response.status_code >= 400:
+                        raise AIRequestException(f"AI provider streaming error ({response.status_code})")
+
+                    async for line in response.aiter_lines():
+                        if not line:
                             continue
+                        if line.startswith("data: "):
+                            data_str = line[6:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk_data = json.loads(data_str)
+                                choices = chunk_data.get("choices", [])
+                                if choices:
+                                    if choices[0].get("finish_reason"):
+                                        self.last_stream_finish_reason = choices[0]["finish_reason"]
+                                    delta = choices[0].get("delta", {})
+                                    token = delta.get("content", "")
+                                    if token:
+                                        yield token
+                            except json.JSONDecodeError:
+                                continue
+                return
         except (httpx.ConnectError, httpx.NetworkError) as err:
             raise AIEndpointUnreachableException(f"Stream disconnected: {err}") from err
         except httpx.TimeoutException as err:

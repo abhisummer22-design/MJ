@@ -79,6 +79,17 @@ class Settings(BaseSettings):
         ),
     )
 
+    AI_REASONING_EFFORT: str | None = Field(
+        default="none",
+        description=(
+            "How much hidden 'thinking' to ask reasoning-capable models for, sent as the OpenAI-style "
+            "`reasoning_effort` field on every AI request: none, minimal, low, medium or high. 'none' skips "
+            "the thinking pass, which is what turns a ~5s reply into a ~0.5s one on a local Qwen3 (measured "
+            "against Ollama). A provider that rejects the value is retried once without it, then left alone. "
+            "Empty sends nothing."
+        ),
+    )
+
     # AI Fallback Providers - used when the primary AI_BASE_URL endpoint is unreachable
     # (e.g. the local self-hosted gateway isn't running). Each is optional independently;
     # only providers with an API key set are added to the fallback chain.
@@ -88,6 +99,10 @@ class Settings(BaseSettings):
         description="Groq OpenAI-compatible base URL",
     )
     AI_GROQ_MODEL: str = Field(default="openai/gpt-oss-120b", description="Groq fallback model identifier")
+    AI_GROQ_REASONING_EFFORT: str | None = Field(
+        default=None,
+        description="Overrides AI_REASONING_EFFORT for Groq. Unset inherits it; empty sends nothing to Groq.",
+    )
 
     AI_GEMINI_API_KEY: str | None = Field(default=None, description="API key for Google Gemini fallback")
     AI_GEMINI_BASE_URL: str = Field(
@@ -95,6 +110,10 @@ class Settings(BaseSettings):
         description="Gemini OpenAI-compatible base URL",
     )
     AI_GEMINI_MODEL: str = Field(default="gemini-3.6-flash", description="Gemini fallback model identifier")
+    AI_GEMINI_REASONING_EFFORT: str | None = Field(
+        default=None,
+        description="Overrides AI_REASONING_EFFORT for Gemini. Unset inherits it; empty sends nothing to Gemini.",
+    )
 
     AI_PROVIDER_ORDER: str = Field(
         default="primary,groq,gemini",
@@ -145,6 +164,17 @@ class Settings(BaseSettings):
     def is_ai_configured(self) -> bool:
         """Indicate whether AI provider configuration is present without revealing values."""
         return bool(self.AI_BASE_URL and self.AI_BASE_URL.strip())
+
+    def reasoning_effort_for(self, provider: str) -> str | None:
+        """The `reasoning_effort` to send to `provider` ('primary', 'groq' or 'gemini'), or None for nothing.
+
+        A provider-specific setting wins over AI_REASONING_EFFORT, and an empty one means "send this
+        provider nothing", which is different from leaving it unset (inherit).
+        """
+        overrides = {"groq": self.AI_GROQ_REASONING_EFFORT, "gemini": self.AI_GEMINI_REASONING_EFFORT}
+        override = overrides.get(provider)
+        value = self.AI_REASONING_EFFORT if override is None else override
+        return (value or "").strip().lower() or None
 
     @property
     def cors_origins(self) -> list[str]:
