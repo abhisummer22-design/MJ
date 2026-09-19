@@ -101,6 +101,110 @@ class WSErrorMessage(BaseModel):
 
 
 # ==========================================
+# Model-driven turns
+# ==========================================
+
+
+async def _stream_llm_turn(
+    websocket: WebSocket,
+    turn: Any,
+    *,
+    request_id: str,
+    session_id: str,
+    conversation_id: str | None,
+    db_manager: Any,
+    interrupt_event: asyncio.Event,
+    context_manager: Any,
+    working_context_manager: Any,
+) -> None:
+    """Stream one `LLMTurn` to the client, then persist what was said.
+
+    The turn yields the reply as the model writes it, and when the model asks for PC actions it runs them
+    and yields the outcome, so from here a chat answer and an action look the same: text deltas, then done.
+    RESPONSE_START goes out with the first text rather than up front, so the UI keeps showing "working"
+    while an action runs instead of an empty message bubble.
+    """
+    accumulated: list[str] = []
+    stream_filter = StreamTextFilter()
+    started = False
+    interrupted = False
+
+    async def start_once() -> None:
+        nonlocal started
+        if not started:
+            started = True
+            await websocket.send_json(WSResponseStartMessage(request_id=request_id).model_dump())
+
+    async def send_text(text: str) -> None:
+        await start_once()
+        accumulated.append(text)
+        await websocket.send_json(WSTextDeltaMessage(request_id=request_id, content=text).model_dump())
+
+    pieces = turn.pieces()
+    try:
+        async for chunk in pieces:
+            if interrupt_event.is_set():
+                interrupted = True
+                break
+            safe_chunk = stream_filter.feed(chunk)
+            if not accumulated:
+                safe_chunk = safe_chunk.lstrip()
+            if safe_chunk:
+                await send_text(safe_chunk)
+    finally:
+        # Closing the generator (not just the turn) is what runs its cleanup when the user stops mid-way.
+        await pieces.aclose()
+        await turn.aclose()
+
+    trailing = stream_filter.flush()
+    if trailing and not interrupted:
+        await send_text(trailing)
+
+    completed_content = sanitize_ai_text("".join(accumulated))
+    if not completed_content:
+        if interrupted:
+            await start_once()
+            await websocket.send_json(WSResponseCompleteMessage(request_id=request_id).model_dump())
+            return
+        await websocket.send_json(
+            WSErrorMessage(
+                request_id=request_id,
+                error=WSErrorDetail(
+                    code="EMPTY_RESPONSE",
+                    message="The AI provider returned no usable content for this request.",
+                ),
+            ).model_dump()
+        )
+        return
+
+    if conversation_id:
+        try:
+            async with db_manager.session() as db:
+                from mj.persistence.service import PersistenceService
+
+                service = PersistenceService(db)
+                await service.append_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=completed_content,
+                    id=f"asst-{request_id}",
+                    # Kept so later turns are told what was done, without being shown this reply to imitate.
+                    metadata_json={"actions": list(turn.actions)} if turn.actions else None,
+                )
+        except Exception:
+            logger.exception("Failed to persist assistant message in Transaction 2")
+
+        context_manager.record_assistant_turn(session_id=session_id, assistant_text=completed_content)
+        working_context_manager.record_assistant_response(session_id=session_id, assistant_text=completed_content)
+
+    await websocket.send_json(
+        WSResponseCompleteMessage(
+            request_id=request_id, truncated=is_truncated(turn.finish_reason) and not interrupted
+        ).model_dump()
+    )
+
+
+# ==========================================
 # WebSocket Endpoint Handler
 # ==========================================
 
@@ -126,7 +230,6 @@ async def websocket_chat_endpoint(
     await websocket.accept()
     logger.info("WebSocket client connected to /ws (authenticated)")
 
-    provider: AIProvider = get_ai_provider(settings)
     db_manager = get_db_manager(settings)
     nlp_service = get_nlp_service()
 
@@ -215,6 +318,10 @@ async def websocket_chat_endpoint(
                 interrupt_event.clear()
                 req_id = user_input.request_id
                 session_id = user_input.session_id or "default-session"
+
+                # Built for each message, not once per connection: a key or provider order changed on the
+                # Settings screen is applied to the live settings, and a connection can outlive that.
+                provider: AIProvider = get_ai_provider(settings)
 
                 log_session_activity(
                     session_id=session_id,
@@ -341,9 +448,67 @@ async def websocket_chat_endpoint(
                 # AgentController Routing & Execution Pipeline
                 # ==========================================
                 from mj.agent.controller import get_default_agent_controller
+                from mj.agent.llm_turn import ChatContext, history_for_model
                 from mj.agent.models import AgentStatus
 
                 agent_controller = get_default_agent_controller()
+
+                # The AI model gets first go at deciding what a message asks for, exactly as it does by
+                # voice. If it is off, cannot be reached, or cannot call functions, this is None and the
+                # keyword router below handles the message as it always did.
+                llm_turn = None
+                model_history, recent_actions = history_for_model(raw_history)
+                try:
+                    llm_turn = await agent_controller.open_llm_turn(
+                        user_text,
+                        session_id=session_id,
+                        request_id=req_id,
+                        conversation_id=conv_id,
+                        chat=ChatContext(
+                            history=model_history,
+                            memory_context=memory_context,
+                            preferences=preferences,
+                            recent_actions=recent_actions,
+                        ),
+                        settings=settings,
+                    )
+                except Exception:
+                    logger.exception("Could not start a model-driven turn; using keyword routing")
+
+                if llm_turn is not None:
+                    try:
+                        await _stream_llm_turn(
+                            websocket,
+                            llm_turn,
+                            request_id=req_id,
+                            session_id=session_id,
+                            conversation_id=conv_id,
+                            db_manager=db_manager,
+                            interrupt_event=interrupt_event,
+                            context_manager=context_manager,
+                            working_context_manager=working_context_manager,
+                        )
+                    except AIException as ai_err:
+                        logger.warning("AI error during model-driven turn: %s", ai_err.message)
+                        await websocket.send_json(
+                            WSErrorMessage(
+                                request_id=req_id,
+                                error=WSErrorDetail(code=ai_err.code, message=ai_err.message),
+                            ).model_dump()
+                        )
+                    except Exception:
+                        logger.exception("Unexpected error during model-driven turn")
+                        await websocket.send_json(
+                            WSErrorMessage(
+                                request_id=req_id,
+                                error=WSErrorDetail(
+                                    code="INTERNAL_SERVER_ERROR",
+                                    message="An unexpected error occurred during generation.",
+                                ),
+                            ).model_dump()
+                        )
+                    continue
+
                 agent_result = await agent_controller.handle_user_request(
                     user_input=user_text,
                     session_id=session_id,

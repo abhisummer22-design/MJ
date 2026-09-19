@@ -7,9 +7,10 @@ from typing import Any
 
 from mj.agent.errors import DuplicateRunError
 from mj.agent.events import emit_agent_event
+from mj.agent.llm_turn import ChatContext, LLMTurn, LLMTurnRunner
 from mj.agent.loop import AgentLoop
 from mj.agent.models import AgentResult, AgentState, AgentStatus
-from mj.agent.planner import TaskPlanner
+from mj.agent.planner import PlannedStep, TaskPlanner
 from mj.agent.policy import AgentPolicyConfig
 from mj.agent.task_store import (
     RESUMABLE_STATUSES,
@@ -21,6 +22,7 @@ from mj.agent.task_store import (
     save_task,
 )
 from mj.context import ContextManager
+from mj.core.config import Settings, get_settings
 from mj.decision.models import RouteType, TargetCapability
 from mj.decision.router import DecisionRouter
 from mj.domain.enums import DecisionType, TaskStatus
@@ -79,6 +81,7 @@ class AgentController:
         browser_planner: BrowserGoalPlanner | None = None,
         task_planner: TaskPlanner | None = None,
         policy_config: AgentPolicyConfig | None = None,
+        llm_turn_runner: LLMTurnRunner | None = None,
     ) -> None:
         self.tool_registry = tool_registry or get_default_tool_registry()
         self.nlp_service = nlp_service or NLPService()
@@ -111,6 +114,85 @@ class AgentController:
             task_saver=save_task,
         )
         self._active_sessions: set[str] = set()
+        self.llm_turns = llm_turn_runner or LLMTurnRunner(
+            tool_registry=self.tool_registry,
+            # Both looked up on each call rather than bound now, so a replaced `loop.run_task` or
+            # `_provider_for` (a test double, say) is honoured.
+            provider_factory=lambda settings: self._provider_for(settings),
+            settings_factory=get_settings,
+            build_task=self._build_task,
+            run_task=lambda task, state, context: self.loop.run_task(task, state, context),
+            active_sessions=self._active_sessions,
+            run_timeout=self.config.AGENT_RUN_TIMEOUT_SECONDS,
+        )
+
+    @staticmethod
+    def _provider_for(settings: Settings) -> Any:
+        """The AI provider chain for these settings, built fresh so a key or order changed in Settings applies."""
+        from mj.ai import get_ai_provider
+
+        return get_ai_provider(settings)
+
+    def _build_task(
+        self,
+        planned_steps: list[PlannedStep],
+        *,
+        user_input: str,
+        session_id: str,
+        conversation_id: str | None,
+        task_id: str | None = None,
+    ) -> Task:
+        """Assemble the Task the AgentLoop runs for a list of planned steps."""
+        task_id = task_id or f"task_{uuid.uuid4().hex[:8]}"
+        steps: list[TaskStep] = []
+        for index, planned in enumerate(planned_steps):
+            step_id = f"step_{index + 1}"
+            steps.append(
+                TaskStep(
+                    step_id=step_id,
+                    task_id=task_id,
+                    sequence=index,
+                    description=planned.description,
+                    tool_call=ToolCall(
+                        call_id=f"call_{uuid.uuid4().hex[:8]}",
+                        tool_name=planned.tool_name,
+                        arguments=planned.arguments,
+                        task_id=task_id,
+                        step_id=step_id,
+                    ),
+                )
+            )
+        return Task(
+            task_id=task_id,
+            user_request=user_input,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            steps=steps,
+        )
+
+    async def open_llm_turn(
+        self,
+        user_input: str,
+        *,
+        session_id: str = "default-session",
+        request_id: str | None = None,
+        conversation_id: str | None = None,
+        chat: ChatContext | None = None,
+        settings: Settings | None = None,
+    ) -> LLMTurn | None:
+        """Start a chat turn in which the AI model picks the PC tools to run, or None to use keyword routing.
+
+        None means the model path is off or unavailable for this message (see `LLMTurnRunner.open`); the
+        caller then goes through `handle_user_request`, which needs no model to route a command.
+        """
+        return await self.llm_turns.open(
+            user_input,
+            session_id=session_id,
+            request_id=request_id or f"req_{uuid.uuid4().hex[:8]}",
+            conversation_id=conversation_id,
+            chat=chat,
+            settings=settings,
+        )
 
     async def resume_task(self, task_id: str, request_id: str | None = None) -> AgentResult:
         """Continue a paused or interrupted task from where it stopped.
@@ -440,31 +522,12 @@ class AgentController:
             await emit_agent_event("AGENT_COMPLETED", {"agent_run_id": state.agent_run_id, "summary": summary})
             return AgentResult(status=AgentStatus.COMPLETED, task_id=task_id, summary=summary)
 
-        steps: list[TaskStep] = []
-        for index, planned in enumerate(planned_steps):
-            step_id = f"step_{index + 1}"
-            steps.append(
-                TaskStep(
-                    step_id=step_id,
-                    task_id=task_id,
-                    sequence=index,
-                    description=planned.description,
-                    tool_call=ToolCall(
-                        call_id=f"call_{uuid.uuid4().hex[:8]}",
-                        tool_name=planned.tool_name,
-                        arguments=planned.arguments,
-                        task_id=task_id,
-                        step_id=step_id,
-                    ),
-                )
-            )
-
-        task = Task(
-            task_id=task_id,
-            user_request=user_input,
+        task = self._build_task(
+            planned_steps,
+            user_input=user_input,
             session_id=session_id,
             conversation_id=conversation_id,
-            steps=steps,
+            task_id=task_id,
         )
 
         exec_context = ExecutionContext(
