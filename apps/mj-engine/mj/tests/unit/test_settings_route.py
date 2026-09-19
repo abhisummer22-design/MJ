@@ -171,6 +171,112 @@ def test_update_ai_keys_rejects_whole_batch_if_one_field_fails(settings_client: 
     assert not env_path.exists() or "AI_GEMINI_API_KEY" not in env_path.read_text(encoding="utf-8")
 
 
+# ==========================================
+# Which AI answers first, and Gemini's model
+# ==========================================
+
+
+def test_status_reports_the_provider_order(settings_client: tuple) -> None:
+    client, _app, _env_path = settings_client
+
+    assert client.get("/settings/ai-keys").json()["provider_order"] == "primary,groq,gemini"
+
+
+def test_provider_order_is_applied_live_and_persisted(settings_client: tuple) -> None:
+    client, app, env_path = settings_client
+
+    response = client.put("/settings/ai-keys", json={"provider_order": "gemini,primary,groq"})
+
+    assert response.status_code == 200
+    assert response.json()["provider_order"] == "gemini,primary,groq"
+    assert app.state.settings.AI_PROVIDER_ORDER == "gemini,primary,groq"
+    assert "AI_PROVIDER_ORDER=gemini,primary,groq" in env_path.read_text(encoding="utf-8")
+
+
+def test_provider_order_is_normalised(settings_client: tuple) -> None:
+    client, app, _env_path = settings_client
+
+    response = client.put("/settings/ai-keys", json={"provider_order": " Gemini , primary,,GEMINI ,groq "})
+
+    assert response.status_code == 200
+    assert app.state.settings.AI_PROVIDER_ORDER == "gemini,primary,groq"
+
+
+def test_a_new_order_changes_which_provider_is_tried_first(settings_client: tuple) -> None:
+    """The point of the setting: with a Gemini key saved, Gemini can be asked before the local model."""
+    from mj.ai import get_ai_provider
+
+    client, app, _env_path = settings_client
+    with _mock_health("ONLINE", True):
+        client.put("/settings/ai-keys", json={"gemini_api_key": "gemini-key"})
+    first_before = next(name for name, _ in get_ai_provider(app.state.settings)._candidates)
+
+    client.put("/settings/ai-keys", json={"provider_order": "gemini,primary"})
+    first_after = next(name for name, _ in get_ai_provider(app.state.settings)._candidates)
+
+    assert (first_before, first_after) == ("primary", "gemini")
+
+
+@pytest.mark.parametrize("order", ["gemni,primary", "gemini,openai", "", " , "])
+def test_a_provider_order_naming_nothing_usable_is_refused(settings_client: tuple, order: str) -> None:
+    client, app, env_path = settings_client
+
+    response = client.put("/settings/ai-keys", json={"provider_order": order})
+
+    assert response.status_code == 400
+    assert app.state.settings.AI_PROVIDER_ORDER == "primary,groq,gemini"
+    assert not env_path.exists() or "AI_PROVIDER_ORDER" not in env_path.read_text(encoding="utf-8")
+
+
+def test_a_bad_order_rejects_the_whole_request_including_a_good_key(settings_client: tuple) -> None:
+    client, app, _env_path = settings_client
+
+    with _mock_health("ONLINE", True):
+        response = client.put("/settings/ai-keys", json={"gemini_api_key": "good-key", "provider_order": "nonsense"})
+
+    assert response.status_code == 400
+    assert app.state.settings.AI_GEMINI_API_KEY is None
+
+
+def test_gemini_model_is_applied_live_and_persisted(settings_client: tuple) -> None:
+    client, app, env_path = settings_client
+
+    response = client.put("/settings/ai-keys", json={"gemini_model": "gemini-3.1-pro-preview"})
+
+    assert response.status_code == 200
+    assert response.json()["gemini"]["model"] == "gemini-3.1-pro-preview"
+    assert app.state.settings.AI_GEMINI_MODEL == "gemini-3.1-pro-preview"
+    assert "AI_GEMINI_MODEL=gemini-3.1-pro-preview" in env_path.read_text(encoding="utf-8")
+
+
+def test_gemini_model_accepts_the_prefixed_form_and_empty_means_the_default(settings_client: tuple) -> None:
+    client, app, _env_path = settings_client
+
+    client.put("/settings/ai-keys", json={"gemini_model": "models/gemini-3.8-flash"})
+    assert app.state.settings.AI_GEMINI_MODEL == "gemini-3.8-flash"
+
+    client.put("/settings/ai-keys", json={"gemini_model": "  "})
+    assert app.state.settings.AI_GEMINI_MODEL == "gemini-3.6-flash"
+
+
+@pytest.mark.parametrize("model", ["has space", "semi;colon", "../etc", "-leading-dash", "x" * 200])
+def test_a_gemini_model_that_is_not_an_id_is_refused(settings_client: tuple, model: str) -> None:
+    client, app, _env_path = settings_client
+
+    response = client.put("/settings/ai-keys", json={"gemini_model": model})
+
+    assert response.status_code == 400
+    assert app.state.settings.AI_GEMINI_MODEL == "gemini-3.6-flash"
+
+
+def test_changing_the_order_alone_never_touches_the_keys(settings_client: tuple) -> None:
+    client, app, _env_path = settings_client
+
+    client.put("/settings/ai-keys", json={"provider_order": "gemini,primary"})
+
+    assert app.state.settings.AI_API_KEY == "primary-key"
+
+
 def test_settings_endpoints_require_auth() -> None:
     settings = Settings(APP_ENV="test", DATABASE_URL="sqlite+aiosqlite:///:memory:")
     app = create_app(settings=settings)

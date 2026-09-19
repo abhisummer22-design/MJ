@@ -1,5 +1,6 @@
 """User-editable AI provider API keys - read (masked) and write, applied live."""
 
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -43,6 +44,10 @@ class AIKeysStatusResponse(BaseModel):
     primary: ProviderKeyInfo
     groq: ProviderKeyInfo
     gemini: ProviderKeyInfo
+    provider_order: str = Field(
+        default="primary,groq,gemini",
+        description="Comma-separated order the providers are tried in, e.g. 'gemini,primary,groq'",
+    )
 
 
 class UpdateAIKeysRequest(BaseModel):
@@ -54,6 +59,13 @@ class UpdateAIKeysRequest(BaseModel):
     primary_api_key: str | None = None
     groq_api_key: str | None = None
     gemini_api_key: str | None = None
+    provider_order: str | None = Field(
+        default=None,
+        description="Which providers answer first, e.g. 'gemini,primary,groq'. Names not listed are not used.",
+    )
+    gemini_model: str | None = Field(
+        default=None, description="Gemini model id, e.g. 'gemini-3.6-flash'. Empty restores the default."
+    )
 
 
 _FIELD_TO_ENV_KEY = {
@@ -105,8 +117,47 @@ async def _validate_key(field: str, value: str, settings: Settings) -> None:
         )
 
 
+KNOWN_PROVIDERS = ("primary", "groq", "gemini")
+_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
+
+
+def _parse_provider_order(raw: str) -> str:
+    """Normalise a submitted provider order, refusing one that names nothing MJ can use.
+
+    Unknown names would only be ignored by the provider factory, which turns a typo such as 'gemni' into a
+    silently different order. Refusing it here tells the user instead.
+    """
+    names: list[str] = []
+    for part in raw.split(","):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if name not in KNOWN_PROVIDERS:
+            raise InvalidRequestException(
+                f"Unknown AI provider '{name}'. Use any of: {', '.join(KNOWN_PROVIDERS)}."
+            )
+        if name not in names:
+            names.append(name)
+    if not names:
+        raise InvalidRequestException("Give at least one provider, e.g. 'gemini,primary'.")
+    return ",".join(names)
+
+
+def _parse_gemini_model(raw: str) -> str:
+    """A Gemini model id as the OpenAI-compatible endpoint takes it (no 'models/' prefix), or the default."""
+    model = raw.strip()
+    model = model.removeprefix("models/")
+    if not model:
+        return DEFAULT_GEMINI_MODEL
+    if not _GEMINI_MODEL_RE.match(model):
+        raise InvalidRequestException(f"'{raw.strip()}' does not look like a Gemini model id, e.g. gemini-3.6-flash.")
+    return model
+
+
 def _build_status(settings: Settings) -> AIKeysStatusResponse:
     return AIKeysStatusResponse(
+        provider_order=settings.AI_PROVIDER_ORDER,
         primary=ProviderKeyInfo(
             configured=bool(settings.AI_API_KEY and settings.AI_API_KEY.strip()),
             key_preview=_mask(settings.AI_API_KEY),
@@ -163,11 +214,21 @@ async def update_ai_keys(
         if value:
             await _validate_key(field, value, settings)
 
+    # Parsed before anything is applied, like the keys: a bad order or model id rejects the whole request.
+    order = _parse_provider_order(provided["provider_order"] or "") if "provider_order" in provided else None
+    gemini_model = _parse_gemini_model(provided["gemini_model"] or "") if "gemini_model" in provided else None
+
     env_updates: dict[str, str | None] = {}
     for field, value in parsed.items():
         env_key = _FIELD_TO_ENV_KEY[field]
         setattr(settings, env_key, value)
         env_updates[env_key] = value
+    if order is not None:
+        settings.AI_PROVIDER_ORDER = order
+        env_updates["AI_PROVIDER_ORDER"] = order
+    if gemini_model is not None:
+        settings.AI_GEMINI_MODEL = gemini_model
+        env_updates["AI_GEMINI_MODEL"] = gemini_model
 
     if env_updates:
         update_env_file(ENV_FILE_PATH.resolve(), env_updates)

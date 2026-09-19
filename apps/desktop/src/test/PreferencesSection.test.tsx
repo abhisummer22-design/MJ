@@ -13,6 +13,7 @@ const mockStatus: AIKeysStatusResponse = {
     base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-3.6-flash",
   },
+  provider_order: "primary,groq,gemini",
 };
 
 const mockPrefs: PreferencesResponse = {

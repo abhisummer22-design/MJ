@@ -33,6 +33,25 @@ function buildPayload(provider: ProviderKey, value: string): UpdateAIKeysPayload
   }
 }
 
+const ORDER_PRESETS: { value: string; label: string }[] = [
+  { value: "primary,groq,gemini", label: "My PC first, then cloud (default)" },
+  { value: "gemini,primary,groq", label: "Gemini first, then my PC" },
+];
+
+const SHORT_PROVIDER_NAMES: Record<string, string> = {
+  primary: "Local Gateway",
+  groq: "Groq",
+  gemini: "Gemini",
+};
+
+function describeOrder(order: string | undefined): string {
+  const names = (order || "primary,groq,gemini")
+    .split(",")
+    .map((name) => SHORT_PROVIDER_NAMES[name.trim()] ?? name.trim())
+    .filter(Boolean);
+  return names.join(" → ");
+}
+
 const PREFERENCE_LABELS: Record<string, string> = {
   reply_language: "Reply language",
   reply_style: "Reply style",
@@ -44,6 +63,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
   const [status, setStatus] = useState<AIKeysStatusResponse | null>(null);
   const [inputs, setInputs] = useState<Record<ProviderKey, string>>({ primary: "", groq: "", gemini: "" });
   const [busy, setBusy] = useState<ProviderKey | null>(null);
+  const [orderBusy, setOrderBusy] = useState(false);
+  const [geminiModel, setGeminiModel] = useState("");
+  const [modelBusy, setModelBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<PreferencesResponse | null>(null);
@@ -94,9 +116,48 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
     }
   }, [open, loadStatus, loadPreferences]);
 
+  // The model field starts from what is saved, and follows it after a save; it is only the user's own
+  // typing in between that is kept.
+  const savedGeminiModel = status?.gemini.model;
+  useEffect(() => {
+    setGeminiModel(savedGeminiModel ?? "");
+  }, [savedGeminiModel]);
+
   if (!open) {
     return null;
   }
+
+  const handleOrderChange = async (order: string) => {
+    try {
+      setOrderBusy(true);
+      setError(null);
+      setSavedMessage(null);
+      setStatus(await api.updateAIKeys({ provider_order: order }));
+      setSavedMessage(`Now asking: ${describeOrder(order)}.`);
+    } catch (err) {
+      setError(getErrorMessage(err, "Failed to change the AI order."));
+    } finally {
+      setOrderBusy(false);
+    }
+  };
+
+  const handleModelSave = async () => {
+    const model = geminiModel.trim();
+    if (!model) return;
+    try {
+      setModelBusy(true);
+      setError(null);
+      setSavedMessage(null);
+      const res = await api.updateAIKeys({ gemini_model: model });
+      setStatus(res);
+      setGeminiModel(res.gemini.model); // the backend's normalised id (trimmed, "models/" prefix removed)
+      setSavedMessage(`Gemini will use ${res.gemini.model}.`);
+    } catch (err) {
+      setError(getErrorMessage(err, "Failed to save the Gemini model."));
+    } finally {
+      setModelBusy(false);
+    }
+  };
 
   const handleSave = async (provider: ProviderKey) => {
     const value = inputs[provider].trim();
@@ -188,8 +249,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
 
         <div className="settings-body">
           <p className="settings-hint">
-            MJ tries these in order: Local Gateway → Groq → Gemini. Add a key for any provider you want as a
-            fallback when the primary is unreachable. Changes apply immediately, no restart needed.
+            MJ tries these in order: {describeOrder(status?.provider_order)}. A provider with no key is skipped,
+            and if one cannot be reached MJ moves on to the next. Changes apply immediately, no restart needed.
           </p>
 
           {error && <div className="settings-error">{error}</div>}
@@ -198,6 +259,63 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ open, onClose }) =
           {renderRow("primary", status?.primary)}
           {renderRow("groq", status?.groq)}
           {renderRow("gemini", status?.gemini)}
+
+          {status && (
+            <>
+              <h3 className="settings-section-title">Which AI answers first</h3>
+              <p className="settings-hint">
+                Put Gemini first to use your Gemini key for everything, and keep your PC as the backup. The
+                model decides which PC action to run, so use a current model that supports function calling.
+              </p>
+              <div className="settings-pref-row">
+                <label className="settings-pref-label" htmlFor="ai-order">
+                  Ask first
+                </label>
+                <select
+                  id="ai-order"
+                  className="settings-pref-select"
+                  value={status.provider_order}
+                  disabled={orderBusy}
+                  onChange={(e) => handleOrderChange(e.target.value)}
+                >
+                  {!ORDER_PRESETS.some((preset) => preset.value === status.provider_order) && (
+                    <option value={status.provider_order}>Custom: {describeOrder(status.provider_order)}</option>
+                  )}
+                  {ORDER_PRESETS.map((preset) => (
+                    <option key={preset.value} value={preset.value}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="settings-pref-row">
+                <label className="settings-pref-label" htmlFor="ai-gemini-model">
+                  Gemini model
+                </label>
+                <div className="settings-row-controls">
+                  <input
+                    id="ai-gemini-model"
+                    type="text"
+                    className="settings-input"
+                    placeholder="e.g. gemini-3.6-flash"
+                    value={geminiModel}
+                    onChange={(e) => setGeminiModel(e.target.value)}
+                    disabled={modelBusy}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="settings-save-btn"
+                    onClick={handleModelSave}
+                    disabled={modelBusy || !geminiModel.trim() || geminiModel.trim() === status.gemini.model}
+                  >
+                    {modelBusy ? "Saving..." : "Save model"}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
 
           <h3 className="settings-section-title">Preferences</h3>
           <p className="settings-hint">

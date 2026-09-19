@@ -13,6 +13,7 @@ const mockStatus: AIKeysStatusResponse = {
     base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-3.6-flash",
   },
+  provider_order: "primary,groq,gemini",
 };
 
 describe("SettingsPanel Component", () => {
@@ -136,5 +137,111 @@ describe("SettingsPanel Component", () => {
 
     fireEvent.click(screen.getByLabelText("Close settings"));
     expect(onClose).toHaveBeenCalled();
+  });
+  describe("which AI answers first", () => {
+    it("shows the order the providers are tried in", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue(mockStatus);
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/MJ tries these in order: Local Gateway → Groq → Gemini/)).toBeDefined();
+      });
+      expect((screen.getByLabelText("Ask first") as HTMLSelectElement).value).toBe("primary,groq,gemini");
+    });
+
+    it("lets the user put Gemini first, and says what changed", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue(mockStatus);
+      const updateSpy = vi
+        .spyOn(api, "updateAIKeys")
+        .mockResolvedValue({ ...mockStatus, provider_order: "gemini,primary,groq" });
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+      const select = (await screen.findByLabelText("Ask first")) as HTMLSelectElement;
+
+      fireEvent.change(select, { target: { value: "gemini,primary,groq" } });
+
+      await waitFor(() => {
+        expect(updateSpy).toHaveBeenCalledWith({ provider_order: "gemini,primary,groq" });
+        expect(screen.getByText(/Now asking: Gemini → Local Gateway → Groq/)).toBeDefined();
+      });
+      expect(select.value).toBe("gemini,primary,groq");
+    });
+
+    it("shows an order that is not one of the presets instead of hiding it", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue({ ...mockStatus, provider_order: "groq,primary" });
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+
+      const select = (await screen.findByLabelText("Ask first")) as HTMLSelectElement;
+
+      expect(select.value).toBe("groq,primary");
+      expect(screen.getByText("Custom: Groq → Local Gateway")).toBeDefined();
+    });
+
+    it("shows the backend's message if the order is refused", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue(mockStatus);
+      vi.spyOn(api, "updateAIKeys").mockRejectedValue(new Error("Unknown AI provider 'gemni'."));
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+      const select = await screen.findByLabelText("Ask first");
+
+      fireEvent.change(select, { target: { value: "gemini,primary,groq" } });
+
+      await waitFor(() => {
+        expect(screen.getByText("Unknown AI provider 'gemni'.")).toBeDefined();
+      });
+      expect((select as HTMLSelectElement).value).toBe("primary,groq,gemini");
+    });
+  });
+
+  describe("Gemini model", () => {
+    it("starts from the saved model and only offers to save a change", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue(mockStatus);
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+      const input = (await screen.findByLabelText("Gemini model")) as HTMLInputElement;
+
+      await waitFor(() => expect(input.value).toBe("gemini-3.6-flash"));
+      const save = screen.getByText("Save model") as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
+
+      fireEvent.change(input, { target: { value: "gemini-3.1-pro-preview" } });
+      expect(save.disabled).toBe(false);
+
+      fireEvent.change(input, { target: { value: "   " } });
+      expect(save.disabled).toBe(true);
+    });
+
+    it("saves the model that was typed", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue(mockStatus);
+      const updateSpy = vi.spyOn(api, "updateAIKeys").mockResolvedValue({
+        ...mockStatus,
+        gemini: { ...mockStatus.gemini, model: "gemini-3.1-pro-preview" },
+      });
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+      const input = (await screen.findByLabelText("Gemini model")) as HTMLInputElement;
+      await waitFor(() => expect(input.value).toBe("gemini-3.6-flash"));
+
+      fireEvent.change(input, { target: { value: " gemini-3.1-pro-preview " } });
+      fireEvent.click(screen.getByText("Save model"));
+
+      await waitFor(() => {
+        expect(updateSpy).toHaveBeenCalledWith({ gemini_model: "gemini-3.1-pro-preview" });
+        expect(screen.getByText("Gemini will use gemini-3.1-pro-preview.")).toBeDefined();
+      });
+      expect(input.value).toBe("gemini-3.1-pro-preview");
+    });
+
+    it("keeps what was typed and shows the reason when the model is refused", async () => {
+      vi.spyOn(api, "getAIKeysStatus").mockResolvedValue(mockStatus);
+      vi.spyOn(api, "updateAIKeys").mockRejectedValue(new Error("'bad model' does not look like a Gemini model id."));
+      render(<SettingsPanel open={true} onClose={vi.fn()} />);
+      const input = (await screen.findByLabelText("Gemini model")) as HTMLInputElement;
+      await waitFor(() => expect(input.value).toBe("gemini-3.6-flash"));
+
+      fireEvent.change(input, { target: { value: "bad model" } });
+      fireEvent.click(screen.getByText("Save model"));
+
+      await waitFor(() => {
+        expect(screen.getByText(/does not look like a Gemini model id/)).toBeDefined();
+      });
+      expect(input.value).toBe("bad model");
+    });
   });
 });

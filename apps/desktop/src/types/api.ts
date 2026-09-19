@@ -69,12 +69,16 @@ export interface AIKeysStatusResponse {
   primary: ProviderKeyInfo;
   groq: ProviderKeyInfo;
   gemini: ProviderKeyInfo;
+  /** Comma-separated order the providers are tried in, e.g. "gemini,primary,groq". */
+  provider_order: string;
 }
 
 export interface UpdateAIKeysPayload {
   primary_api_key?: string;
   groq_api_key?: string;
   gemini_api_key?: string;
+  provider_order?: string;
+  gemini_model?: string;
 }
 
 export interface UserPreferences {
