@@ -3,11 +3,14 @@
 //
 //   <MJVoiceCore state={phase} inputStream={micStream} outputNode={ttsGain} options={{ controls: false }} />
 //
+// Changed for the MJ dashboard: a `dormant` prop (MJ is unavailable, so idle scatters into particles).
+// See the note at the top of mj-core.mjs.
+//
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import MJCore from './mj-core.mjs';
 
 const MJVoiceCore = forwardRef(function MJVoiceCore(
-  { state, inputStream, outputNode, config, options, onPhase, className, style },
+  { state, dormant, inputStream, outputNode, config, options, onPhase, className, style },
   ref
 ) {
   const hostRef = useRef(null);
@@ -17,7 +20,7 @@ const MJVoiceCore = forwardRef(function MJVoiceCore(
 
   // Mount once. Options are read at mount time only.
   useLayoutEffect(() => {
-    const api = MJCore.mount(hostRef.current, { ...options, config: config ?? options?.config });
+    const api = MJCore.mount(hostRef.current, { ...options, dormant: !!dormant, config: config ?? options?.config });
     apiRef.current = api;
     const off = api.on('phase', (p) => onPhaseRef.current && onPhaseRef.current(p));
     return () => { off(); api.destroy(); apiRef.current = null; };
@@ -28,6 +31,7 @@ const MJVoiceCore = forwardRef(function MJVoiceCore(
   useImperativeHandle(ref, () => new Proxy({}, { get: (_, key) => apiRef.current && apiRef.current[key] }), []);
 
   useEffect(() => { if (apiRef.current && state) apiRef.current.setState(state); }, [state]);
+  useEffect(() => { if (apiRef.current) apiRef.current.setDormant(!!dormant); }, [dormant]);
   useEffect(() => { if (apiRef.current && inputStream) return apiRef.current.attachInput(inputStream); }, [inputStream]);
   useEffect(() => { if (apiRef.current && outputNode) return apiRef.current.attachOutput(outputNode); }, [outputNode]);
   useEffect(() => { if (apiRef.current && config) apiRef.current.setConfig(config); }, [config]);

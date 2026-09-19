@@ -51,18 +51,8 @@
   overflow: hidden;
 }
 
-.mj-voice-core-host canvas {
-  transition: opacity 400ms ease, filter 400ms ease;
-}
-
-/* The orb has no offline phase, so an unreachable engine reads the way it does on the classic
-   sphere: dimmed and grey, rather than a lively orb that implies MJ is up. Only the artwork is
-   dimmed - the orb's settings panel stays fully readable, so the look can still be tuned while the
-   engine is down. */
-.mj-voice-core-host[data-offline="true"] canvas {
-  opacity: 0.4;
-  filter: grayscale(0.9);
-}
+/* There is no offline styling here on purpose: when MJ is unavailable the engine itself scatters the
+   particles into a cloud (see `dormant` in mj-core.mjs), and that is the look wanted for offline. */
 
 /* The dashboard's state pill sits above the stage, so with the orb's settings panel open it would
    be drawn straight across the panel's buttons. Fade it out only while the panel is open; the

@@ -3,7 +3,7 @@ import { PanelErrorBoundary } from "../common/PanelErrorBoundary";
 import { useChatStore } from "../../state/chatStore";
 import type { MJActivity } from "../sphere/activityProfiles";
 import type { MJVoiceCoreOptions } from "./MJVoiceCore";
-import { phaseFor } from "./phaseFor";
+import { dormantFor, phaseFor } from "./phaseFor";
 import "./mj-orb.css";
 
 /**
@@ -29,9 +29,17 @@ interface VoiceCoreStageProps {
  * It is driven by the same real state the classic sphere reads, so it says what MJ is doing
  * rather than playing an animation. It is not fed live microphone or playback audio: those
  * streams are private to the voice client, and exposing them is a change to the voice path.
+ *
+ * What it shows:
+ * - MJ unavailable (engine unreachable, or the header's "AI Offline"): the particles scatter
+ *   into a cloud. It is not dimmed, so this is how the orb looks when nothing can answer.
+ * - Available and idle: the figure stands formed, with no glow.
+ * - Listening, thinking, speaking: the figure with its glow on.
  */
 export const VoiceCoreStage: React.FC<VoiceCoreStageProps> = ({ activity }) => {
   const voiceStatus = useChatStore((s) => s.voiceStatus);
+  const backendInfo = useChatStore((s) => s.backendInfo);
+  const dormant = dormantFor(activity, backendInfo);
 
   return (
     <PanelErrorBoundary
@@ -50,9 +58,9 @@ export const VoiceCoreStage: React.FC<VoiceCoreStageProps> = ({ activity }) => {
         <div
           className="mj-voice-core-host"
           data-testid="voice-core-host"
-          data-offline={activity === "offline" ? "true" : "false"}
+          data-dormant={dormant ? "true" : "false"}
         >
-          <MJVoiceCore state={phaseFor(activity, voiceStatus)} options={ORB_OPTIONS} />
+          <MJVoiceCore state={phaseFor(activity, voiceStatus)} dormant={dormant} options={ORB_OPTIONS} />
         </div>
       </Suspense>
     </PanelErrorBoundary>

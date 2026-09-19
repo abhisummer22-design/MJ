@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent, waitFor } from "@testing-library/react";
 import { DashboardPanel } from "../components/dashboard/DashboardPanel";
 import { OrbStyleSwitch } from "../components/mj/OrbStyleSwitch";
-import { phaseFor } from "../components/mj/phaseFor";
+import { dormantFor, phaseFor } from "../components/mj/phaseFor";
 import { useChatStore } from "../state/chatStore";
 import {
   DEFAULT_ORB_STYLE,
@@ -21,7 +21,7 @@ const orb = vi.hoisted(() => ({ mounted: 0, unmounted: 0, fail: false }));
 
 vi.mock("../components/mj/MJVoiceCore", async () => {
   const React = await import("react");
-  const Stub = (props: { state?: string; options?: unknown }) => {
+  const Stub = (props: { state?: string; dormant?: boolean; options?: unknown }) => {
     React.useEffect(() => {
       orb.mounted += 1;
       return () => {
@@ -32,6 +32,7 @@ vi.mock("../components/mj/MJVoiceCore", async () => {
     return React.createElement("div", {
       "data-testid": "mjvc-stub",
       "data-state": props.state,
+      "data-dormant": String(props.dormant),
       "data-options": JSON.stringify(props.options),
     });
   };
@@ -66,6 +67,29 @@ describe("phaseFor", () => {
       for (const status of statuses) {
         expect(ENGINE_PHASES).toContain(phaseFor(activity, status));
       }
+    }
+  });
+});
+
+describe("dormantFor", () => {
+  const aiUp = { ai_configured: true, ai_reachable: true };
+
+  it("is dormant when the engine is unreachable, whatever the AI says", () => {
+    expect(dormantFor("offline", aiUp)).toBe(true);
+    expect(dormantFor("offline", null)).toBe(true);
+  });
+
+  it("is dormant when the engine is up but no AI is reachable, as the header's AI badge reads", () => {
+    expect(dormantFor("idle", { ai_configured: true, ai_reachable: false })).toBe(true);
+    expect(dormantFor("idle", { ai_configured: false, ai_reachable: false })).toBe(true);
+    expect(dormantFor("idle", { ai_configured: true })).toBe(true);
+    expect(dormantFor("idle", null)).toBe(true);
+  });
+
+  it("is awake when the engine is up and an AI is reachable", () => {
+    const activities: MJActivity[] = ["idle", "thinking", "speaking"];
+    for (const activity of activities) {
+      expect(dormantFor(activity, aiUp)).toBe(false);
     }
   });
 });
@@ -156,16 +180,54 @@ describe("dashboard orb switching", () => {
     expect(stub).toHaveAttribute("data-state", "listening");
   });
 
-  it("dims the orb when the engine is unreachable, as the classic sphere is", async () => {
+  it("lets the orb stand when MJ is available, and rest as scattered particles when the engine is unreachable", async () => {
     useDashboardOrbStore.setState({ style: "voice-core" });
+    act(() =>
+      useChatStore.setState({
+        backendInfo: { service: "mj-engine", environment: "test", status: "ok", ai_configured: true, ai_reachable: true },
+      }),
+    );
     render(<DashboardPanel />);
-    await screen.findByTestId("mjvc-stub");
-    expect(screen.getByTestId("voice-core-host")).toHaveAttribute("data-offline", "false");
+    const stub = await screen.findByTestId("mjvc-stub");
+    expect(stub).toHaveAttribute("data-dormant", "false");
+    expect(screen.getByTestId("voice-core-host")).toHaveAttribute("data-dormant", "false");
 
     act(() => useChatStore.setState({ connectionStatus: "DISCONNECTED" }));
 
-    expect(screen.getByTestId("voice-core-host")).toHaveAttribute("data-offline", "true");
-    expect(screen.getByTestId("mjvc-stub")).toHaveAttribute("data-state", "idle");
+    expect(stub).toHaveAttribute("data-dormant", "true");
+    expect(screen.getByTestId("voice-core-host")).toHaveAttribute("data-dormant", "true");
+    // Offline is a look of the idle phase, not a phase of its own.
+    expect(stub).toHaveAttribute("data-state", "idle");
+  });
+
+  it("also rests the orb when the engine is up but the AI is offline", async () => {
+    useDashboardOrbStore.setState({ style: "voice-core" });
+    act(() =>
+      useChatStore.setState({
+        backendInfo: { service: "mj-engine", environment: "test", status: "ok", ai_configured: true, ai_reachable: false },
+      }),
+    );
+    render(<DashboardPanel />);
+
+    const stub = await screen.findByTestId("mjvc-stub");
+
+    expect(stub).toHaveAttribute("data-dormant", "true");
+    expect(stub).toHaveAttribute("data-state", "idle");
+  });
+
+  it("keeps showing what MJ is doing, whether or not it is dormant", async () => {
+    useDashboardOrbStore.setState({ style: "voice-core" });
+    act(() =>
+      useChatStore.setState({
+        backendInfo: { service: "mj-engine", environment: "test", status: "ok", ai_configured: true, ai_reachable: false },
+      }),
+    );
+    render(<DashboardPanel />);
+    const stub = await screen.findByTestId("mjvc-stub");
+
+    act(() => useChatStore.setState({ isStreaming: true }));
+
+    expect(stub).toHaveAttribute("data-state", "speaking");
   });
 
   it("shuts the orb down when switching back to the classic sphere", async () => {

@@ -7,6 +7,13 @@
  *   mj.attachOutput(ttsGainNode);        // AudioNode, MediaStream or <audio>: MJ's voice
  *
  * See README.md for the full API.
+ *
+ * Changed for the MJ dashboard (this copy no longer matches the mj-voice-core package):
+ *   - `dormant` (a mount option, and mj.setDormant(bool)): MJ is unavailable, so the idle phase scatters
+ *     into particles. Awake, the idle phase now stands formed instead of scattered.
+ *   - The glow layer (face core light, veins, wing lightning, sparkles and most of the bloom) is off while
+ *     awake and idle, and fades in for listening, thinking and speaking. `idleGlow` sets how much of it
+ *     stays at idle (default 0). `idleScatter` now sets how scattered the dormant look is.
  */
 (function (root) {
   'use strict';
@@ -22,7 +29,7 @@
     bodyColor: '#3aa8ff', rimColor: '#d9f2ff', coreColor: '#ff9a2e', veinColor: '#ffb347',
     sparkColor: '#ffc266', boltColor: '#ff9a2e', wingColor: '#bfe6ff', bgColor: '#030814',
     // behavior + voice
-    idleScatter: 1, assembleSpeed: 1, sensitivity: 1.4
+    idleScatter: 1, idleGlow: 0, assembleSpeed: 1, sensitivity: 1.4
   };
 
   const SCHEMA = [
@@ -57,7 +64,8 @@
     { k: 'bgColor', label: 'Background', color: 1 },
     { themes: 1 },
     { sec: 'BEHAVIOR' },
-    { k: 'idleScatter', label: 'Scatter when idle', min: 0, max: 1, step: 0.05 },
+    { k: 'idleGlow', label: 'Glow when idle', min: 0, max: 1, step: 0.05 },
+    { k: 'idleScatter', label: 'Scatter when offline', min: 0, max: 1, step: 0.05 },
     { k: 'assembleSpeed', label: 'Assemble speed', min: 0.3, max: 2.5, step: 0.1 },
     { sec: 'VOICE' },
     { k: 'sensitivity', label: 'Mic sensitivity', min: 0.5, max: 3, step: 0.1 }
@@ -107,7 +115,10 @@
       this.cfg = cfg;
       this.mode = 'auto'; this.phase = 'idle'; this.intensity = 'LOW';
       this.lvl = 0; this.inLvl = 0; this.outLvl = 0; this.E = 0.1; this.th = 0;
-      this.A = 1 - cfg.idleScatter;
+      // Start in the look the first frame will settle on, so mounting never plays a fade from the wrong one.
+      this.dormant = !!opts.dormant;
+      this.A = this.dormant ? 1 - cfg.idleScatter : 1;
+      this.glow = this.dormant ? 1 : cfg.idleGlow;
       this.spec = new Float32Array(40);
       this.inMan = { v: 0, at: -1e9 }; this.outMan = { v: 0, at: -1e9 };
       this.auto = { p: 'idle', until: 0, start: 0, last: 0, lastOut: -1e9 };
@@ -345,6 +356,9 @@
       const E = this.E;
       this.th = ease(this.th, phase === 'thinking' ? 1 : 0, 3, dt);
       const th = this.th;
+      // Glow layer: fully on for every active phase, and off while awake and idle. Dormant keeps it as it was.
+      this.glow = ease(this.glow, phase === 'idle' && !this.dormant ? C.idleGlow : 1, 3, dt);
+      const glow = this.glow;
       this.talk = ease(this.talk || 0, phase === 'listening' || phase === 'speaking' ? lvl : 0, 8, dt);
       const talk = this.talk;
 
@@ -363,7 +377,8 @@
       if (intensity !== this.intensity) { this.intensity = intensity; this.emit('intensity', intensity); }
 
       // ---- assembly (0 = scattered, 1 = formed)
-      const aT = phase === 'idle' ? 1 - C.idleScatter : 1;
+      // Formed for every phase, except that a dormant (unavailable) MJ scatters when idle.
+      const aT = phase === 'idle' && this.dormant ? 1 - C.idleScatter : 1;
       const aRate = (aT > this.A ? 0.85 : 0.4) * C.assembleSpeed;
       this.A += Math.max(-aRate * dt, Math.min(aRate * dt, aT - this.A));
       const A = this.A;
@@ -410,10 +425,10 @@
       ctx.globalAlpha = 0.75; ctx.fillStyle = C.wingColor; ctx.fill(wp[0]);
       ctx.globalAlpha = 0.55; ctx.fillStyle = C.bodyColor; ctx.fill(wp[1]);
       ctx.globalAlpha = 0.25 + E * 0.15; ctx.fill(wp[2]);
-      ctx.globalAlpha = 0.9; ctx.fillStyle = C.sparkColor; ctx.fill(wp[3]);
+      ctx.globalAlpha = 0.9 * glow; ctx.fillStyle = C.sparkColor; ctx.fill(wp[3]);
 
       // ---- wing lightning
-      const wA = clamp01((A - 0.7) / 0.3) * C.bolts;
+      const wA = clamp01((A - 0.7) / 0.3) * C.bolts * glow;
       if (wA > 0.01 && this.ridges.length) {
         const path = new Path2D(), heads = new Path2D();
         const streaks = E > 0.5 ? 2 : 1; const len = Math.floor(10 + E * 24);
@@ -476,16 +491,17 @@
       ctx.globalAlpha = 0.7; ctx.fill(fp[1]);
       ctx.globalAlpha = 0.5; ctx.fill(fz);
       ctx.globalAlpha = 0.85; ctx.fillStyle = C.rimColor; ctx.fill(fp[0]);
-      ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright); ctx.fillStyle = C.coreColor; ctx.fill(fp[3]);
+      ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright) * glow; ctx.fillStyle = C.coreColor; ctx.fill(fp[3]);
 
       // ---- veins (grow in once the figure has formed)
       const vA = clamp01((A - 0.55) / 0.45);
-      if (vA > 0) {
+      const vG = vA * glow; // how visible, as opposed to vA, how far they have grown
+      if (vG > 0.005) {
         const vis = (f) => Math.floor((f.pts.length - 1) * vA);
         const base = new Path2D();
         for (const f of this.fil) { const m = vis(f); if (m < 1) continue; base.moveTo(f.pts[0][0], f.pts[0][1]); for (let i = 1; i <= m; i++) base.lineTo(f.pts[i][0], f.pts[i][1]); }
         ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        ctx.globalAlpha = (0.22 + E * 0.35) * vA; ctx.strokeStyle = C.veinColor; ctx.lineWidth = 1.1; ctx.stroke(base);
+        ctx.globalAlpha = (0.22 + E * 0.35) * vG; ctx.strokeStyle = C.veinColor; ctx.lineWidth = 1.1; ctx.stroke(base);
         const speed = 0.12 + E * 0.9; const pulses = th > 0.5 ? 2 : 1;
         const pulse = new Path2D();
         for (const f of this.fil) {
@@ -497,8 +513,8 @@
             pulse.moveTo(f.pts[a][0], f.pts[a][1]); for (let i = a + 1; i <= b; i++) pulse.lineTo(f.pts[i][0], f.pts[i][1]);
           }
         }
-        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = 0.6 * vA; ctx.lineWidth = 2.2; ctx.stroke(pulse);
-        ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = 0.5 * vA; ctx.lineWidth = 1.2; ctx.stroke(pulse);
+        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = 0.6 * vG; ctx.lineWidth = 2.2; ctx.stroke(pulse);
+        ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = 0.5 * vG; ctx.lineWidth = 1.2; ctx.stroke(pulse);
       }
 
       const op = new Path2D(); for (const o of this.orb) { M(o, o.x, o.y); op.rect(mx, my, ps, ps); }
@@ -524,7 +540,7 @@
       // ---- face core light
       const cp = C.corePulse, cb = C.coreBright;
       const R0 = Math.max(4, (58 + Math.sin(t * 1.4) * 6 * cp + E * 60 * Math.min(1.5, 0.4 + cp * 0.6) + th * 18 * Math.sin(t * 5) * cp) * (RX / 108) * (0.3 + 0.7 * A) * C.coreSize);
-      const cA = (0.3 + 0.7 * A) * cb;
+      const cA = (0.3 + 0.7 * A) * cb * glow;
       if (cA > 0.001) {
         ctx.globalAlpha = 1;
         ctx.save(); ctx.translate(CX, HY + 6); ctx.scale(1, 1.18 * (RY / RX) / (135 / 108));
@@ -535,14 +551,16 @@
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R0, 0, 6.283); ctx.fill(); ctx.restore();
       }
 
-      // ---- bloom (two cheap downscaled passes)
-      if (C.bloom > 0.01) {
+      // ---- bloom (two cheap downscaled passes). Most of it goes with the glow layer; a little stays so the
+      // formed, idle figure keeps a soft edge rather than turning into hard dots.
+      const bl = C.bloom * (0.3 + 0.7 * glow);
+      if (bl > 0.01) {
         const b1 = this.bc.getContext('2d'), b2 = this.bc2.getContext('2d');
         b1.globalCompositeOperation = 'copy'; b1.drawImage(c, 0, 0, this.bc.width, this.bc.height);
         b2.globalCompositeOperation = 'copy'; b2.drawImage(this.bc, 0, 0, this.bc2.width, this.bc2.height);
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = true;
-        ctx.globalAlpha = Math.min(1, 0.55 * C.bloom); ctx.drawImage(this.bc, 0, 0, c.width, c.height);
-        ctx.globalAlpha = Math.min(1, 0.45 * C.bloom); ctx.drawImage(this.bc2, 0, 0, c.width, c.height);
+        ctx.globalAlpha = Math.min(1, 0.55 * bl); ctx.drawImage(this.bc, 0, 0, c.width, c.height);
+        ctx.globalAlpha = Math.min(1, 0.45 * bl); ctx.drawImage(this.bc2, 0, 0, c.width, c.height);
       }
 
       // ---- vignette
@@ -818,6 +836,8 @@
         eng.mode = p; eng.auto.p = 'idle'; paint();
       },
       getState() { return { mode: eng.mode, phase: eng.phase, intensity: eng.intensity }; },
+      /** MJ is unavailable (offline): idle scatters into particles. Ignored while listening, thinking or speaking. */
+      setDormant(v) { eng.dormant = !!v; },
       useMicrophone: () => eng.useMicrophone().then(paint),
       stopMicrophone: () => { eng.stopMicrophone(); paint(); },
       /** Feed the user's voice: MediaStream or AudioNode. Returns a detach function. */
