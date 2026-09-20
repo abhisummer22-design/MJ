@@ -332,48 +332,11 @@ class LLMTurn:
 
     async def _followup(self, report: str) -> AsyncIterator[str]:
         """The model's own words about what happened, or nothing at all if it cannot be reached."""
-        last = self._messages[-1]
-        reported = ChatMessagePayload(
-            role="user", content=f"{last.content}\n\n{REPORT_HEADER}\n{report}\n{REPORT_FOOTER}"
-        )
-        # Same system prompt and tool catalogue as the request that chose the tools, with calls switched off.
-        # A local model keeps only the last prompt's evaluation in memory, so a follow-up that started
-        # differently would make the *next* message pay for the whole ~3k-token prefix again (measured: the
-        # decision took 3.2s instead of 1.2s). Any call the model still makes here is ignored, never run.
-        messages = [*self._messages[:-1], reported]
-        with_tools = self._runner.request(
-            messages,
-            settings=self._settings,
-            temperature=0.4,
-            tools=self._runner.tool_specs(),
-            tool_choice="none",
-        )
-        # Should an endpoint refuse that request itself (say it dislikes tool_choice="none"), the words matter
-        # more than the cache: ask again with no tools at all before giving up on the model's own wording.
-        plain = self._runner.request(messages, settings=self._settings, temperature=0.4, tools=None)
-
-        for request in (with_tools, plain):
-            produced = False
-            try:
-                async for event in self._provider.stream_events(request):
-                    if isinstance(event, TextDelta) and event.text:
-                        produced = True
-                        yield event.text
-                self.finish_reason = getattr(self._provider, "last_stream_finish_reason", self.finish_reason)
-                return
-            except AIRequestException as err:
-                if produced or request is plain:
-                    logger.warning("The model could not word the action report (%s); using what there is.", err)
-                    return
-                logger.warning("The model refused the report request (%s); asking again without tools.", err)
-            except AIException as err:
-                # Before any word: the caller writes the outcome itself. After some: what was said stands.
-                logger.warning(
-                    "The model could not word the action report (%s); %s.",
-                    err,
-                    "keeping what it said" if produced else "using a plain summary",
-                )
-                return
+        async for text in self._runner.report_reply(self._provider, self._settings, self._messages, report):
+            yield text
+        reason = getattr(self._provider, "last_stream_finish_reason", None)
+        if reason:
+            self.finish_reason = reason
 
 
 class LLMTurnRunner:
@@ -618,6 +581,81 @@ class LLMTurnRunner:
                 status=AgentStatus.FAILED, task_id=task.task_id, summary=summary, error="AGENT_TIMEOUT"
             )
         return task, result
+
+    # --------------------------------------------------------------- wording
+
+    async def report_reply(
+        self, provider: AIProvider, settings: Settings, messages: list[ChatMessagePayload], report: str
+    ) -> AsyncIterator[str]:
+        """The model's words about an action report, streamed; nothing at all if it cannot be reached.
+
+        `messages` is the conversation as the tool request saw it, ending with the user's message; the report is
+        added to that message.
+        """
+        last = messages[-1]
+        reported = ChatMessagePayload(
+            role="user", content=f"{last.content}\n\n{REPORT_HEADER}\n{report}\n{REPORT_FOOTER}"
+        )
+        # Same system prompt and tool catalogue as the request that chose the tools, with calls switched off.
+        # A local model keeps only the last prompt's evaluation in memory, so a follow-up that started
+        # differently would make the *next* message pay for the whole ~3k-token prefix again (measured: the
+        # decision took 3.2s instead of 1.2s). Any call the model still makes here is ignored, never run.
+        reported_messages = [*messages[:-1], reported]
+        with_tools = self.request(
+            reported_messages, settings=settings, temperature=0.4, tools=self.tool_specs(), tool_choice="none"
+        )
+        # Should an endpoint refuse that request itself (say it dislikes tool_choice="none"), the words matter
+        # more than the cache: ask again with no tools at all before giving up on the model's own wording.
+        plain = self.request(reported_messages, settings=settings, temperature=0.4, tools=None)
+
+        for request in (with_tools, plain):
+            produced = False
+            try:
+                async for event in provider.stream_events(request):
+                    if isinstance(event, TextDelta) and event.text:
+                        produced = True
+                        yield event.text
+                return
+            except AIRequestException as err:
+                if produced or request is plain:
+                    logger.warning("The model could not word the action report (%s); using what there is.", err)
+                    return
+                logger.warning("The model refused the report request (%s); asking again without tools.", err)
+            except AIException as err:
+                # Before any word: the caller writes the outcome itself. After some: what was said stands.
+                logger.warning(
+                    "The model could not word the action report (%s); %s.",
+                    err,
+                    "keeping what it said" if produced else "using a plain summary",
+                )
+                return
+
+    async def word_outcome(
+        self,
+        task: Task,
+        result: AgentResult | None,
+        problems: list[str],
+        *,
+        settings: Settings,
+        chat: ChatContext,
+    ) -> str:
+        """The message for an action that finished (or was declined) after the chat turn that asked for it.
+
+        Worded by the model in the user's language when one can be reached, and a plain factual account when
+        not. Actions started by voice have no message of the user's to answer, so they always get the plain one.
+        """
+        text = ""
+        if not task.user_request.startswith("[voice]") and self.is_enabled(settings):
+            try:
+                provider = self._provider_factory(settings)
+                if hasattr(provider, "stream_events"):
+                    messages = self._messages_for(task.user_request, chat)
+                    report = self.build_report(task, result, problems)
+                    async for piece in self.report_reply(provider, settings, messages, report):
+                        text += piece
+            except Exception:  # the plain account below stands in for anything that goes wrong here
+                logger.warning("Could not have the model word the outcome of task %s", task.task_id, exc_info=True)
+        return text.strip() or self.fallback_text(task, result, problems)
 
     # --------------------------------------------------------------- reporting
 

@@ -5,6 +5,7 @@ import logging
 import uuid
 from typing import Any
 
+from mj.agent.confirmation_flow import ConfirmationFlow
 from mj.agent.errors import DuplicateRunError
 from mj.agent.events import emit_agent_event
 from mj.agent.llm_turn import ChatContext, LLMTurn, LLMTurnRunner
@@ -21,6 +22,7 @@ from mj.agent.task_store import (
     reset_task_for_retry,
     save_task,
 )
+from mj.confirmation.models import ConfirmationItem
 from mj.context import ContextManager
 from mj.core.config import Settings, get_settings
 from mj.decision.models import RouteType, TargetCapability
@@ -128,6 +130,25 @@ class AgentController:
             active_sessions=self._active_sessions,
             run_timeout=self.config.AGENT_RUN_TIMEOUT_SECONDS,
         )
+        self.confirmations = ConfirmationFlow(
+            run_task=lambda task, state, context, approvals: self.loop.run_task(
+                task, state, context, approvals=approvals
+            ),
+            runner=self.llm_turns,
+            config=self.config,
+            settings_factory=get_settings,
+        )
+
+    def schedule_confirmation_outcome(self, item: ConfirmationItem, settings: Settings | None = None) -> None:
+        """Act on the user's answer to a confirmation, in the background: run what was approved, drop what was declined.
+
+        Without this an approved action was never carried out: approving only marked the row.
+        """
+        self.confirmations.schedule(item, settings)
+
+    async def settle_confirmation(self, item: ConfirmationItem, settings: Settings | None = None) -> AgentResult | None:
+        """`schedule_confirmation_outcome`, but waited for, returning the result of the continued task if it ran."""
+        return await self.confirmations.settle(item, settings)
 
     @staticmethod
     def _provider_for(settings: Settings) -> Any:

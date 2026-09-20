@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mj.confirmation.models import (
@@ -16,10 +16,29 @@ from mj.confirmation.policy import (
     InvalidConfirmationStateError,
 )
 from mj.confirmation.service import ConfirmationService
+from mj.core.config import Settings, get_settings
+from mj.core.logging import get_logger
 from mj.persistence.database import get_db_session
 from mj.security.auth import require_auth
 
 router = APIRouter(prefix="/confirmations", tags=["confirmations"], dependencies=[Depends(require_auth)])
+logger = get_logger("mj.confirmations")
+
+
+def _settle_in_background(item: ConfirmationItem, request: Request) -> None:
+    """Now that the answer is recorded, act on it without holding this request open.
+
+    Approving used to only mark the row, so an approved action never ran. This hands the answer to the agent,
+    which continues the waiting task (approved) or drops it (declined). A failure to do so must not turn a
+    recorded answer into an error response.
+    """
+    try:
+        from mj.agent.controller import get_default_agent_controller
+
+        settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+        get_default_agent_controller().schedule_confirmation_outcome(item, settings=settings)
+    except Exception:
+        logger.exception("Could not act on the answer to confirmation %s", item.confirmation_id)
 
 
 def _item_to_response(item: ConfirmationItem) -> ConfirmationResponse:
@@ -86,15 +105,17 @@ async def get_confirmation(
 )
 async def approve_confirmation(
     confirmation_id: str,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     payload: ConfirmationResolveRequest | None = None,
 ) -> ConfirmationResponse:
-    """Explicitly authorize high-risk tool/task execution."""
+    """Explicitly authorize high-risk tool/task execution, and carry it out."""
     service = ConfirmationService(db)
     resolved_by = payload.resolved_by if payload else "user"
 
     try:
         item = await service.approve_confirmation(confirmation_id, resolved_by=resolved_by)
+        _settle_in_background(item, request)
         return _item_to_response(item)
     except ConfirmationNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
@@ -111,6 +132,7 @@ async def approve_confirmation(
 )
 async def reject_confirmation(
     confirmation_id: str,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     payload: ConfirmationResolveRequest | None = None,
 ) -> ConfirmationResponse:
@@ -121,6 +143,7 @@ async def reject_confirmation(
 
     try:
         item = await service.reject_confirmation(confirmation_id, resolved_by=resolved_by, reason=reason)
+        _settle_in_background(item, request)
         return _item_to_response(item)
     except ConfirmationNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e

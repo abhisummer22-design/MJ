@@ -6,6 +6,7 @@ from typing import Any
 from mj.agent.events import emit_agent_event
 from mj.agent.models import AgentResult, AgentState, AgentStatus
 from mj.agent.policy import AgentPolicyConfig
+from mj.confirmation.models import ConfirmationItem
 from mj.domain.enums import TaskStatus, TaskStepStatus
 from mj.domain.task import Task
 from mj.execution.models import ExecutionContext
@@ -15,6 +16,30 @@ from mj.security.evaluator import PermissionEngine
 from mj.security.models import PermissionDecisionType, PermissionEvaluationInput
 from mj.verification.engine import VerificationEngine
 from mj.verification.models import EvaluationOutcome
+
+
+class _ApprovedPermissions:
+    """The permission engine, with the user's approvals attached to the steps they were given for.
+
+    Recovery re-checks permission before it retries a step. Without this a step the user approved, that ran
+    and then failed verification, could not be retried: the retry was judged as a fresh request for a
+    confirmation-gated action and refused, and the task ended as failed for something that had been allowed.
+    The approval still has to match the retried call (same tool, target and arguments) to count, so a
+    recovery that swaps in a different tool is still stopped.
+    """
+
+    def __init__(self, engine: PermissionEngine, approvals: dict[str, ConfirmationItem]) -> None:
+        self._engine = engine
+        self._approvals = approvals
+
+    def evaluate(self, input_data: PermissionEvaluationInput) -> Any:
+        approval = self._approvals.get(input_data.step_id or "")
+        if approval is not None and input_data.existing_confirmation is None:
+            input_data = input_data.model_copy(update={"existing_confirmation": approval})
+        return self._engine.evaluate(input_data)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._engine, name)
 
 
 class AgentLoop:
@@ -60,12 +85,19 @@ class AgentLoop:
         task: Task,
         state: AgentState,
         context: ExecutionContext,
+        approvals: dict[str, ConfirmationItem] | None = None,
     ) -> AgentResult:
         """Execute a multi-step task with bounded iterations and checkpoint safety.
 
         Steps already marked COMPLETED are skipped, so calling this again on a task
         loaded from the database resumes it instead of redoing finished work.
+
+        `approvals` maps a step id to the confirmation the user approved for it. That is how a task that
+        stopped at WAITING_CONFIRMATION continues: the permission engine then checks that the approval is
+        for exactly this tool, target and arguments, unexpired, and lets the step run. Without an approval a
+        step that needs one stops again, as it always did.
         """
+        permissions: Any = _ApprovedPermissions(self.permission_engine, approvals) if approvals else self.permission_engine
         completed_step_count = sum(1 for s in task.steps if s.status == TaskStepStatus.COMPLETED)
         total_steps = len(task.steps)
         await self._save(task, TaskStatus.RUNNING)
@@ -153,6 +185,7 @@ class AgentLoop:
                     action_arguments=step.tool_call.arguments,
                     task_id=task.task_id,
                     step_id=step.step_id,
+                    existing_confirmation=(approvals or {}).get(step.step_id),
                 )
                 perm_decision = self.permission_engine.evaluate(perm_input)
             else:
@@ -214,6 +247,11 @@ class AgentLoop:
                         "reason": perm_decision.reason,
                     },
                 )
+                # Recorded as waiting, not left as RUNNING: a RUNNING task belongs to a live process, so the
+                # next startup would sweep it up as interrupted (and fail it if it had done nothing yet),
+                # taking the action the user is about to approve with it.
+                task.current_step_id = step.step_id
+                await self._save(task, TaskStatus.AWAITING_CONFIRMATION, summary=perm_decision.reason)
                 return AgentResult(
                     status=AgentStatus.WAITING_CONFIRMATION,
                     task_id=task.task_id,
@@ -289,7 +327,7 @@ class AgentLoop:
                 recovered_eval = await self.recovery_engine.recover_step(
                     step=step,
                     orchestrator=self.orchestrator,
-                    permission_engine=self.permission_engine,
+                    permission_engine=permissions,
                     verification_engine=self.verification_engine,
                     context=context,
                     max_attempts=self.config.AGENT_MAX_RECOVERY_LOOPS,
