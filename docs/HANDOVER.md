@@ -60,7 +60,7 @@ Run all three before believing anything works:
 ```bash
 cd apps/mj-engine && uv run pytest -q
 ```
-→ 1508 passed without `mj/tests/manual` (unit 1416, integration + e2e 92)
+→ 1542 passed without `mj/tests/manual` (unit 1450, integration + e2e 92)
 
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
@@ -170,15 +170,20 @@ the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, 
   (28/28, then 56/56 on two more runs): action replies are saved with `actions` metadata,
   `history_for_model` takes them and their commands out of what the model reads and adds a short note of what
   was done, and each request ends with a reminder to call the function. Any change here needs the multi-turn
-  check, not a single command.
+  check, not a single command: `uv run python scripts/check_tool_calling.py convo --rounds 3`, and `slip` for
+  the model asking instead of calling (see "Model check" below). It plays commands through the real model turn
+  with every tool simulated, so nothing on the PC is touched; `tests/unit/test_check_tool_calling_script.py`
+  proves that no call it makes can reach a real tool.
 - **Latency:** the follow-up request repeats the tool request's prompt with `tool_choice="none"`, so Ollama
   keeps its KV cache: the decision went from 3.2 s to 1.2 s. A request that starts differently pays ~2 s.
 - **Not verified live: Gemini.** There is no key on the development laptop. Docs say Gemini 3 refuses
   `reasoning_effort="none"`, hence the `low` default for Gemini and Groq, and advise against a temperature
   below 1.0 on Gemini 3, so the adapter does not send one there. Run
   `uv run python scripts/check_ai.py gemini` on the PC after adding the key; it tests chat, function calling
-  and streamed function calling, and never prints the key. Settings now has "Which AI answers first" (the
-  default order asks the local model first, so a Gemini key alone is only a backup).
+  and streamed function calling, and never prints the key. Then `uv run python scripts/check_tool_calling.py
+  single --provider gemini` (and `convo`, `slip`) to see whether it chooses MJ's tools as well as the local
+  model does. Settings now has "Which AI answers first" (the default order asks the local model first, so a
+  Gemini key alone is only a backup).
 - **Approving a confirmation now runs the task** (`mj/agent/confirmation_flow.py`). It used to only mark the
   row APPROVED, so a delete could be asked for, approved and never happen. Now the waiting task is saved as
   `AWAITING_CONFIRMATION`; the approve/reject routes record the answer, hand it to
@@ -214,7 +219,8 @@ the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, 
     confirmation gate, never on real hardware; only the read-only radio status and a screenshot ran for real.
     A screenshot of an unlocked screen has not been looked at yet: say "screenshot lo" once on the PC and open
     the file.
-  - *Model check, 2026-09-20 (real qwen3:14b on the PC, tools simulated):* single commands: 38/38 of the
+  - *Model check, 2026-09-20 (real qwen3:14b on the PC, tools simulated; run it again with
+    `scripts/check_tool_calling.py`, about 15 minutes for all four checks):* single commands: 38/38 of the
     everyday ones still right, 28/28 of the new ones, 5/5 questions that must not trigger a tool. A 35-turn
     conversation, three rounds: 105/105. The first conversation run was 67/70 and taught two things.
     (1) The model sometimes answered a risky command with "kya aap waaqai band karna chahte hain?" instead of
