@@ -60,7 +60,7 @@ Run all three before believing anything works:
 ```bash
 cd apps/mj-engine && uv run pytest -q
 ```
-→ 1506 passed without `mj/tests/manual` (unit 1414, integration + e2e 92)
+→ 1508 passed without `mj/tests/manual` (unit 1416, integration + e2e 92)
 
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
@@ -213,9 +213,22 @@ the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, 
     them). Turning Wi-Fi or Bluetooth off, sleeping and locking were exercised only against fakes and the
     confirmation gate, never on real hardware; only the read-only radio status and a screenshot ran for real.
     A screenshot of an unlocked screen has not been looked at yet: say "screenshot lo" once on the PC and open
-    the file. The model was not re-measured with the new tools (the PC was off): re-run the multi-turn check.
-  - *Token cost:* the 19-tool catalogue is 9.6k characters (8.3k before), so a request is roughly 3.3k tokens
-    of Ollama's default 4k context. Set `OLLAMA_CONTEXT_LENGTH=8192` on the PC before adding anything more.
+    the file.
+  - *Model check, 2026-09-20 (real qwen3:14b on the PC, tools simulated):* single commands: 38/38 of the
+    everyday ones still right, 28/28 of the new ones, 5/5 questions that must not trigger a tool. A 35-turn
+    conversation, three rounds: 105/105. The first conversation run was 67/70 and taught two things.
+    (1) The model sometimes answered a risky command with "kya aap waaqai band karna chahte hain?" instead of
+    calling the tool, and that text-only reply in the history made the next risky commands do the same: 30 of
+    36 after one such reply, and 2-6 of 36 even before any. `TURN_REMINDER` now names "are you sure?" and calls
+    an earlier question a mistake: 0 of 108 after. A plain "never ask" left 18 of 36 after a slip and
+    temperature 0 changed nothing, so do not shorten the reminder without re-running the multi-turn check.
+    (2) "shutdown roko" was read as "shutdown"; the hint "(cancel karo, roko, mat karo)" in the power tool's
+    description makes "cancel" right 30 of 30 (the same hint in the system prompt only reached 18 of 30).
+  - *Token cost, measured on the PC's Ollama (context 4096):* the 19-tool catalogue is 9.6k characters (8.3k
+    before). A fresh request is 3,618 tokens (3,693 for the follow-up) and about 4.0k after ten verbose chat
+    messages. Past the context, Ollama drops the oldest messages by itself: 30 of 30 tool choices were still
+    right with a history that did not fit, so the cost is forgotten history, not broken tools. Set
+    `OLLAMA_CONTEXT_LENGTH=8192` on the PC to give it room.
 - **Known gap:** the keyword router still has its own wrong routes; a message is only sent there when the
   model cannot be used.
 - **Security fix that came with it:** `system.file_operations` with `operation: delete` was ALLOWed without

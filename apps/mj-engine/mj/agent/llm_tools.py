@@ -81,7 +81,8 @@ LLM_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "system.power_control": (
         "Lock the screen, sleep, hibernate, sign out, restart or shut down the PC, or cancel a pending "
-        "shutdown. Restart, shutdown and sign out always ask the user to confirm first."
+        "shutdown (cancel karo, roko, mat karo). Restart, shutdown and sign out always ask the user to "
+        "confirm first."
     ),
     "system.radio_control": (
         "Turn Wi-Fi or Bluetooth on or off, or check whether it is on. Turning one off asks the user to "

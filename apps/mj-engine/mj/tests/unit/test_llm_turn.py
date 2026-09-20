@@ -1008,3 +1008,13 @@ async def test_a_model_that_is_simply_down_is_not_asked_twice_for_the_report():
 
     assert "ran" in reply
     assert len(provider.requests) == 2
+
+
+def test_the_reminder_tells_the_model_not_to_ask_whether_to_proceed():
+    """Measured on the real model (HANDOVER 4.5): without these sentences it sometimes answered a risky command with
+    "kya aap waaqai...?" instead of calling, and that reply in the history made it do so for the next one."""
+    lowered = TURN_REMINDER.lower()
+
+    assert "are you sure" in lowered  # naming the question is what made the difference
+    assert "the app itself asks the user" in lowered  # and saying who does ask
+    assert "mistake" in lowered  # and calling an earlier question wrong

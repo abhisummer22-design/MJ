@@ -86,8 +86,7 @@ If a needed detail is missing or unclear, ask one short question instead of call
 changing Windows settings), say plainly that MJ cannot do that yet. Do not use a different function to \
 approximate it.
 - Wi-Fi and Bluetooth are switched with system__radio_control. Locking, sleeping, restarting and shutting down \
-the PC use system__power_control ("pc band karo" = shut down). Call the function straight away: the app itself \
-asks the user to confirm anything risky, so do not ask first.
+the PC use system__power_control ("pc band karo" = shut down).
 - Websites (YouTube, Gmail, Google and so on) are opened with browser__navigate and a full https URL, never \
 with system__open_application, which is for desktop programs.
 - Deleting files always goes through system__delete_file, which asks the user to confirm first.
@@ -99,9 +98,19 @@ reply that says something was done does not mean it is still true, and is never 
 
 TURN_REMINDER = (
     "\n\n[MJ note: if this asks for an action on the PC or for live information about it, call the function "
-    "now. Do not say anything was done, or give a value, unless a function you called in this turn produced it.]"
+    "now. Do not say anything was done, or give a value, unless a function you called in this turn produced it. "
+    "Do not ask 'are you sure?' or whether to proceed, in any language: call the function, and the app itself "
+    "asks the user if that is needed. If an earlier reply asked such a question, that was a mistake: do not "
+    "repeat it.]"
 )
-"""Added to the message being answered, where a small model pays the most attention to it."""
+"""Added to the message being answered, where a small model pays the most attention to it.
+
+The last two sentences are measured, not decoration. With the confirming tools (shutdown, Wi-Fi off, delete) the
+model sometimes answered "kya aap waaqai band karna chahte hain?" instead of calling, and that text-only reply,
+left in the history, made it do the same for the next risky command: 30 of 36 after one such reply. Without the
+sentences, 2-6 of 36 slipped even before any; with them, 0 of 108 (see HANDOVER 4.5). Naming "are you sure?" and
+calling an earlier question a mistake both mattered: a shorter "never ask" alone left 18 of 36 after a slip.
+"""
 
 MAX_RECENT_ACTIONS = 5
 """How many of the latest PC actions are summarised for the model (see `history_for_model`)."""

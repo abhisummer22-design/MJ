@@ -347,3 +347,10 @@ def test_an_unresolvable_reference_is_dropped_quietly():
         "type": "object",
         "properties": {"a": {}},
     }
+
+
+def test_the_power_tool_description_says_how_cancel_is_spoken():
+    """Without it "shutdown roko" (stop the shutdown) was read as "shutdown" in 0 of 6 tries; with it, 6 of 6."""
+    descriptions = {s["function"]["name"]: s["function"]["description"] for s in build_llm_tool_specs(get_default_tool_registry())}
+
+    assert "roko" in descriptions["system__power_control"]
