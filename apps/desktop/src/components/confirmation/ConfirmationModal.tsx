@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { ConfirmationItem } from "../../types/api";
-import { api } from "../../services/api";
+import { api, isNoLongerWaiting } from "../../services/api";
 import { useChatStore } from "../../state/chatStore";
 import { getErrorMessage } from "../../utils/errors";
 
@@ -20,6 +20,16 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
   // Display the first pending confirmation in the queue
   const current = confirmations[0];
 
+  // A question the engine says is no longer waiting (it ran out of time, or was answered elsewhere) cannot be
+  // answered any more. Keeping its window open would leave a dialog over the whole app that no button can close.
+  const handleFailure = (err: unknown, fallback: string) => {
+    if (isNoLongerWaiting(err)) {
+      removeConfirmation(current.confirmation_id);
+      return;
+    }
+    setActionError(getErrorMessage(err, fallback));
+  };
+
   const handleApprove = async () => {
     try {
       setSubmittingId(current.confirmation_id);
@@ -27,7 +37,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
       await api.approveConfirmation(current.confirmation_id);
       removeConfirmation(current.confirmation_id);
     } catch (err) {
-      setActionError(getErrorMessage(err, "Failed to approve action."));
+      handleFailure(err, "Failed to approve action.");
     } finally {
       setSubmittingId(null);
     }
@@ -40,7 +50,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
       await api.rejectConfirmation(current.confirmation_id);
       removeConfirmation(current.confirmation_id);
     } catch (err) {
-      setActionError(getErrorMessage(err, "Failed to reject action."));
+      handleFailure(err, "Failed to reject action.");
     } finally {
       setSubmittingId(null);
     }

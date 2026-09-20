@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ConfirmationModal } from "../components/confirmation/ConfirmationModal";
 import { useChatStore } from "../state/chatStore";
-import { api } from "../services/api";
+import { ApiError, api } from "../services/api";
 import type { ConfirmationItem } from "../types/api";
 
 const mockConfirmation: ConfirmationItem = {
@@ -94,5 +94,45 @@ describe("ConfirmationModal Component", () => {
     await waitFor(() => {
       expect(screen.getByText("Network timeout during authorization")).toBeDefined();
     });
+  });
+
+  it("lets go of a question the engine says ran out of time, instead of leaving a window nothing can close", async () => {
+    vi.spyOn(api, "approveConfirmation").mockRejectedValue(
+      new ApiError("Confirmation 'conf-12345' has expired and cannot be approved.", 400)
+    );
+    useChatStore.getState().setPendingConfirmations([mockConfirmation]);
+    render(<ConfirmationModal confirmations={[mockConfirmation]} />);
+
+    fireEvent.click(screen.getByText("Approve & Execute"));
+
+    await waitFor(() => {
+      expect(useChatStore.getState().pendingConfirmations).toHaveLength(0);
+    });
+    expect(screen.queryByText(/has expired/)).toBeNull();
+  });
+
+  it("lets go of a question the engine does not know any more when it is rejected", async () => {
+    vi.spyOn(api, "rejectConfirmation").mockRejectedValue(new ApiError("Confirmation 'conf-12345' not found.", 404));
+    useChatStore.getState().setPendingConfirmations([mockConfirmation]);
+    render(<ConfirmationModal confirmations={[mockConfirmation]} />);
+
+    fireEvent.click(screen.getByText("Reject Action"));
+
+    await waitFor(() => {
+      expect(useChatStore.getState().pendingConfirmations).toHaveLength(0);
+    });
+  });
+
+  it("keeps the window open with the error for a failure that may pass on a second try", async () => {
+    vi.spyOn(api, "approveConfirmation").mockRejectedValue(new ApiError("Engine starting", 503));
+    useChatStore.getState().setPendingConfirmations([mockConfirmation]);
+    render(<ConfirmationModal confirmations={[mockConfirmation]} />);
+
+    fireEvent.click(screen.getByText("Approve & Execute"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Engine starting")).toBeDefined();
+    });
+    expect(useChatStore.getState().pendingConfirmations).toHaveLength(1);
   });
 });

@@ -25,18 +25,18 @@ router = APIRouter(prefix="/confirmations", tags=["confirmations"], dependencies
 logger = get_logger("mj.confirmations")
 
 
-def _settle_in_background(item: ConfirmationItem, request: Request) -> None:
+def _settle_in_background(item: ConfirmationItem, request: Request, *, announce: bool | None = None) -> None:
     """Now that the answer is recorded, act on it without holding this request open.
 
     Approving used to only mark the row, so an approved action never ran. This hands the answer to the agent,
-    which continues the waiting task (approved) or drops it (declined). A failure to do so must not turn a
-    recorded answer into an error response.
+    which continues the waiting task (approved) or drops it (declined, or expired). A failure to do so must not
+    turn a recorded answer into an error response.
     """
     try:
         from mj.agent.controller import get_default_agent_controller
 
         settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
-        get_default_agent_controller().schedule_confirmation_outcome(item, settings=settings)
+        get_default_agent_controller().schedule_confirmation_outcome(item, settings=settings, announce=announce)
     except Exception:
         logger.exception("Could not act on the answer to confirmation %s", item.confirmation_id)
 
@@ -68,12 +68,22 @@ def _item_to_response(item: ConfirmationItem) -> ConfirmationResponse:
     summary="List active pending confirmations",
 )
 async def list_pending_confirmations(
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     task_id: str | None = Query(default=None, description="Optional task ID filter"),
     limit: int = Query(default=50, ge=1, le=100),
 ) -> list[ConfirmationResponse]:
-    """Retrieve all confirmations currently awaiting user response."""
+    """Retrieve all confirmations currently awaiting user response.
+
+    The app asks for this when it connects, to show a question that was raised while it was closed. Anything that
+    ran out of time in the meantime is expired first, so it is neither offered nor left holding its task.
+    """
     service = ConfirmationService(db)
+    expired = await service.expire_overdue_confirmations()
+    if expired:
+        await db.commit()  # keep the mark before the background work below starts writing too
+        for item in expired:
+            _settle_in_background(item, request)
     items = await service.list_pending_confirmations(task_id=task_id, limit=limit)
     return [_item_to_response(item) for item in items]
 
@@ -120,6 +130,13 @@ async def approve_confirmation(
     except ConfirmationNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except ConfirmationExpiredError as e:
+        # The service has marked it EXPIRED; the error raised below would roll that mark back with the rest of this
+        # request, leaving it PENDING for ever. Keep it, then let go of the task that was waiting, and say so: this
+        # person just tried to approve, so they are owed an explanation whatever the age of the question.
+        await db.commit()
+        expired = await service.get_confirmation(confirmation_id)
+        if expired is not None:
+            _settle_in_background(expired, request, announce=True)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except InvalidConfirmationStateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e

@@ -23,6 +23,14 @@ from mj.persistence.models.confirmation import ConfirmationRecord
 from mj.persistence.repositories.confirmation_repository import ConfirmationRepository
 
 
+def is_overdue(expires_at: datetime | None, now: datetime | None = None) -> bool:
+    """Whether a confirmation's expiry has passed. SQLite hands datetimes back without a zone: they are UTC."""
+    if expires_at is None:
+        return False
+    zoned = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+    return zoned <= (now or datetime.now(UTC))
+
+
 class ConfirmationService:
     """Core domain service for user confirmation requests and authorization gating."""
 
@@ -71,21 +79,15 @@ class ConfirmationService:
         if record is None:
             raise ConfirmationNotFoundError(f"Confirmation '{confirmation_id}' not found.")
 
-        # Check expiration before approval
+        # Check expiration before approval. Only a confirmation that is still pending can run out of time: one that
+        # was already answered keeps its answer (a second click after the window must not turn APPROVED into EXPIRED).
         now = datetime.now(UTC)
-        if record.expires_at:
-            exp_tz = record.expires_at if record.expires_at.tzinfo else record.expires_at.replace(tzinfo=UTC)
-            if exp_tz <= now:
-                await self.repository.update_status(
-                    confirmation_id=confirmation_id,
-                    status=ConfirmationStatus.EXPIRED.value,
-                    resolved_by="system_expiry",
-                    resolved_at=now,
-                )
-                record.status = ConfirmationStatus.EXPIRED.value
-                expired_item = self._record_to_item(record)
-                await emit_confirmation_resolved(expired_item)
+        if record.status == ConfirmationStatus.PENDING.value and is_overdue(record.expires_at, now):
+            expired = await self.repository.mark_expired_if_pending(confirmation_id, now)
+            if expired is not None:
+                await emit_confirmation_resolved(self._record_to_item(expired))
                 raise ConfirmationExpiredError(f"Confirmation '{confirmation_id}' has expired and cannot be approved.")
+            await self.db.refresh(record)  # answered a moment ago: the state check below says how
 
         # Validate state machine transition
         current_status = ConfirmationStatus(record.status)
@@ -201,16 +203,41 @@ class ConfirmationService:
         task_id: str | None = None,
         limit: int = 50,
     ) -> list[ConfirmationItem]:
-        """Fetch all PENDING confirmation requests."""
+        """Fetch the PENDING confirmation requests that can still be answered.
+
+        One whose time has run out is left out even if nothing has marked it expired yet: showing it would only
+        offer an approval that is going to be refused.
+        """
         if task_id:
             records = await self.repository.get_pending_by_task(task_id)
         else:
             records = await self.repository.list_pending(limit=limit)
-        return [self._record_to_item(r) for r in records]
+        now = datetime.now(UTC)
+        return [self._record_to_item(r) for r in records if not is_overdue(r.expires_at, now)]
+
+    async def expire_overdue_confirmations(self, now: datetime | None = None) -> list[ConfirmationItem]:
+        """Mark every overdue PENDING confirmation EXPIRED, tell the UI, and return the ones that were expired.
+
+        Expiry used to be checked only when someone tried to approve, and the mark was then rolled back by the very
+        error that refused the approval. So an unanswered confirmation stayed PENDING for ever. A confirmation that
+        was answered in the meantime is never touched: the mark applies only to one that is still pending.
+        """
+        moment = now or datetime.now(UTC)
+        expired: list[ConfirmationItem] = []
+        for record in await self.repository.list_pending_with_expiry():
+            if not is_overdue(record.expires_at, moment):
+                continue
+            updated = await self.repository.mark_expired_if_pending(record.confirmation_id, moment)
+            if updated is None:
+                continue
+            item = self._record_to_item(updated)
+            await emit_confirmation_resolved(item)
+            expired.append(item)
+        return expired
 
     async def check_and_expire_overdue(self) -> int:
-        """Batch process and expire all overdue confirmations."""
-        return await self.repository.expire_overdue()
+        """Expire all overdue confirmations; how many there were."""
+        return len(await self.expire_overdue_confirmations())
 
     def _record_to_item(self, record: ConfirmationRecord) -> ConfirmationItem:
         """Convert a database ConfirmationRecord to a domain ConfirmationItem DTO."""

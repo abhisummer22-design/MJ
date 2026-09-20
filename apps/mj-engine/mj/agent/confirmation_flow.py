@@ -8,10 +8,16 @@ task sat waiting for ever. This is the missing half.
   to the permission engine, which still checks it is for exactly this tool, target and arguments and has not
   expired. The steps that already ran are not repeated. The outcome is put in the chat like any reply.
 * Declined: the task is cancelled and the chat says nothing was done.
+* Expired (nobody answered in time): the same for a task that would otherwise wait for ever. The chat is told only
+  if the expiry was recent; one found long afterwards (when the app starts, say) is only tidied up.
 
 It all happens in the background: the HTTP request that recorded the answer returns at once, and the result
 reaches the UI the way every other reply does (RESPONSE_START / TEXT_DELTA / RESPONSE_COMPLETE over the event
 bus), so the screen needs no new message type.
+
+A task that ends here never reaches the AgentLoop's own closing events, so the screen would go on showing it as
+running (the "Running, step 1 of 1" card and the busy orb). Declining and expiring therefore send AGENT_CANCELLED,
+which the UI already understands.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 
 from mj.agent.events import emit_agent_event
 from mj.agent.llm_turn import ChatContext, LLMTurnRunner, history_for_model
@@ -35,7 +42,9 @@ from mj.execution.models import ExecutionContext
 
 logger = logging.getLogger("mj.agent.confirmation_flow")
 
-RunTaskWithApprovals = Callable[[Task, AgentState, ExecutionContext, dict[str, ConfirmationItem]], Awaitable[AgentResult]]
+RunTaskWithApprovals = Callable[
+    [Task, AgentState, ExecutionContext, dict[str, ConfirmationItem]], Awaitable[AgentResult]
+]
 """The controller's AgentLoop, taking the approvals to honour."""
 
 _STILL_WAITING = frozenset(
@@ -47,6 +56,17 @@ _STILL_WAITING = frozenset(
     }
 )
 """Stored task statuses in which the task can still be waiting for the user's answer."""
+
+RECENT_EXPIRY = timedelta(minutes=15)
+"""An expiry this recent is worth telling the user about; an older one is only cleaned up, quietly."""
+
+
+def _expired_recently(item: ConfirmationItem) -> bool:
+    """Whether the confirmation ran out of time only a little while ago. No expiry on record counts as recent."""
+    if item.expires_at is None:
+        return True
+    zoned = item.expires_at if item.expires_at.tzinfo else item.expires_at.replace(tzinfo=UTC)
+    return datetime.now(UTC) - zoned <= RECENT_EXPIRY
 
 
 class ConfirmationFlow:
@@ -69,17 +89,23 @@ class ConfirmationFlow:
 
     # ----------------------------------------------------------------- entry points
 
-    def schedule(self, item: ConfirmationItem, settings: Settings | None = None) -> None:
+    def schedule(
+        self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
+    ) -> None:
         """Handle the answer in the background, so the request that recorded it can return at once."""
-        job = asyncio.ensure_future(self.settle(item, settings))
+        job = asyncio.ensure_future(self.settle(item, settings, announce=announce))
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
 
-    async def settle(self, item: ConfirmationItem, settings: Settings | None = None) -> AgentResult | None:
+    async def settle(
+        self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
+    ) -> AgentResult | None:
         """Do what the answer means. Never raises: this runs with nobody waiting for it.
 
         A second answer for the same confirmation while the first is still being handled (a double click) does
-        nothing, so an approved action cannot run twice.
+        nothing, so an approved action cannot run twice. `announce` is only about an expiry: whether to say so in
+        the chat. Left out, it is said only when the expiry was recent; someone who tries to approve late is always
+        told (the route passes True).
         """
         key = item.confirmation_id
         if key in self._settling:
@@ -91,6 +117,8 @@ class ConfirmationFlow:
                 return await self._run_approved(item, resolved)
             if item.status == ConfirmationStatus.REJECTED:
                 await self._drop_declined(item, resolved)
+            elif item.status == ConfirmationStatus.EXPIRED:
+                await self._drop_unanswered(item, resolved, announce)
             return None
         except Exception:
             logger.exception("Could not act on the answer to confirmation %s", key)
@@ -106,7 +134,11 @@ class ConfirmationFlow:
 
         loaded = await self._load(item.task_id)
         if loaded is None:
-            logger.info("Confirmation %s was approved but task %s is not stored; nothing to continue", item.confirmation_id, item.task_id)
+            logger.info(
+                "Confirmation %s was approved but task %s is not stored; nothing to continue",
+                item.confirmation_id,
+                item.task_id,
+            )
             return None
         task, stored_status = loaded
 
@@ -163,10 +195,10 @@ class ConfirmationFlow:
             )
         except TimeoutError:
             summary = f"Timed out after {self._config.AGENT_RUN_TIMEOUT_SECONDS:.0f} seconds."
-            await emit_agent_event(
-                "AGENT_FAILED", {"agent_run_id": run_id, "task_id": task.task_id, "error": summary}
+            await emit_agent_event("AGENT_FAILED", {"agent_run_id": run_id, "task_id": task.task_id, "error": summary})
+            result = AgentResult(
+                status=AgentStatus.FAILED, task_id=task.task_id, summary=summary, error="AGENT_TIMEOUT"
             )
-            result = AgentResult(status=AgentStatus.FAILED, task_id=task.task_id, summary=summary, error="AGENT_TIMEOUT")
 
         if result.status == AgentStatus.WAITING_CONFIRMATION:
             return result  # a later step asked its own question; that question is what the user needs to see
@@ -180,15 +212,61 @@ class ConfirmationFlow:
         if not item.task_id:
             return
         loaded = await self._load(item.task_id)
+        if loaded is not None and loaded[1] not in _STILL_WAITING:
+            return  # it had already finished or been cancelled: nothing to undo, and nothing new to tell the user
         await cancel_task(item.task_id, reason="You declined this action.")
+        if loaded is None:
+            return
+        task, _ = loaded
+        await self._tell_the_screen_it_is_over(task, item.step_id, "declined")
+        step = next((s for s in task.steps if s.step_id == item.step_id), None)
+        what = f" ({step.description})" if step is not None else ""
+        await self._reply(task, None, [f"You declined this, so it was not done{what}"], settings, actions=[])
+
+    # ------------------------------------------------------------------------ expired
+
+    async def _drop_unanswered(self, item: ConfirmationItem, settings: Settings, announce: bool | None) -> None:
+        """Nobody answered in time: cancel the task that was waiting, and say so if it is fresh news."""
+        if not item.task_id:
+            return
+        loaded = await self._load(item.task_id)
         if loaded is None:
             return
         task, stored_status = loaded
         if stored_status not in _STILL_WAITING:
-            return  # it had already finished or been cancelled; there is nothing new to tell the user
-        step = next((s for s in task.steps if s.step_id == item.step_id), None)
-        what = f" ({step.description})" if step is not None else ""
-        await self._reply(task, None, [f"You declined this, so it was not done{what}"], settings, actions=[])
+            return  # already finished, cancelled by the user, or approved elsewhere: nothing waits any more
+        if await self._has_another_open_question(item):
+            return  # the task asked again and that newer question is still open: an old one lapsing changes nothing
+        await cancel_task(item.task_id, reason="Nobody answered in time, so it was not done.")
+        await self._tell_the_screen_it_is_over(task, item.step_id, "expired")
+        if announce if announce is not None else _expired_recently(item):
+            step = next((s for s in task.steps if s.step_id == item.step_id), None)
+            what = f" ({step.description})" if step is not None else ""
+            await self._reply(task, None, [f"Nobody answered in time, so it was not done{what}"], settings, actions=[])
+
+    async def _has_another_open_question(self, item: ConfirmationItem) -> bool:
+        """Whether the task is also waiting on a different confirmation that can still be answered.
+
+        Every step that needs confirmation raises a new one, so a task that was resumed or retried can have an
+        older question lapse while it is legitimately waiting on a newer one. Cancelling it then would kill work
+        the user is about to approve. If the lookup fails, the task is treated as having none: a task left
+        waiting for ever is the worse fault.
+        """
+        try:
+            from mj.confirmation.service import ConfirmationService
+            from mj.persistence.database import get_db_manager
+
+            async with get_db_manager().session() as db:
+                open_ones = await ConfirmationService(db).list_pending_confirmations(task_id=item.task_id)
+        except Exception:
+            logger.warning("Could not look for other open questions of task %s", item.task_id, exc_info=True)
+            return False
+        return any(other.confirmation_id != item.confirmation_id for other in open_ones)
+
+    @staticmethod
+    async def _tell_the_screen_it_is_over(task: Task, step_id: str | None, reason: str) -> None:
+        """The task ends here, outside the loop, so the loop's own closing event never comes: send the one the UI clears on."""
+        await emit_agent_event("AGENT_CANCELLED", {"task_id": task.task_id, "step_id": step_id, "reason": reason})
 
     # ------------------------------------------------------------------------ replying
 

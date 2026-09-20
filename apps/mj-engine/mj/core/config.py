@@ -186,11 +186,28 @@ class Settings(BaseSettings):
         description="Folder that screenshots are saved in. Leave empty for Pictures\\Screenshots.",
     )
 
+    # Confirmations
+    CONFIRMATION_SWEEP_SECONDS: float = Field(
+        default=30.0,
+        ge=0,
+        description=(
+            "How often the engine looks for confirmations nobody answered in time, marks them expired and lets "
+            "the task that was waiting for them go. 0 turns the sweep off (tests do, unless they ask for it)."
+        ),
+    )
+
     @model_validator(mode="after")
     def isolate_test_database(self) -> "Settings":
         """Enforce in-memory database isolation when running in test environment."""
         if self.APP_ENV == "test" and self.DATABASE_URL == "sqlite+aiosqlite:///./data/mj.db":
             self.DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+        return self
+
+    @model_validator(mode="after")
+    def keep_background_sweeps_out_of_tests(self) -> "Settings":
+        """A test that wants the confirmation sweep says so; the rest must not have a timer running behind them."""
+        if self.APP_ENV == "test" and "CONFIRMATION_SWEEP_SECONDS" not in self.model_fields_set:
+            self.CONFIRMATION_SWEEP_SECONDS = 0.0
         return self
 
     @property

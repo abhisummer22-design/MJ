@@ -47,6 +47,7 @@ interface ChatState {
   addConfirmation: (item: ConfirmationItem) => void;
   removeConfirmation: (confirmationId: string) => void;
   setPendingConfirmations: (items: ConfirmationItem[]) => void;
+  reconcilePendingConfirmations: (fromEngine: ConfirmationItem[], shownBefore?: ReadonlySet<string>) => void;
   setActiveAgentTask: (task: any) => void;
   setVoiceStatus: (status: string | null) => void;
   clearMessages: () => void;
@@ -175,6 +176,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setPendingConfirmations: (pendingConfirmations: ConfirmationItem[]) =>
     set({ pendingConfirmations }),
+
+  // Brings the waiting questions in line with the engine's own list, which the app fetches whenever the engine
+  // (re)appears: a question can be raised, answered or run out of time while the app cannot hear the engine.
+  //  - what the engine lists is shown (over what the app already knew of it);
+  //  - what the app was showing before it asked, and the engine no longer lists, has been answered or has
+  //    expired, so it goes;
+  //  - what reached the app over the socket while the request was in flight is newer than the reply, so it stays.
+  // The oldest question comes first: it is the one that runs out of time first, and the modal shows the first.
+  reconcilePendingConfirmations: (fromEngine: ConfirmationItem[], shownBefore: ReadonlySet<string> = new Set()) =>
+    set((state) => {
+      const known = new Map(state.pendingConfirmations.map((c) => [c.confirmation_id, c]));
+      const listed = new Set(fromEngine.map((c) => c.confirmation_id));
+      const fromReply = fromEngine.map((c) => ({ ...known.get(c.confirmation_id), ...c }));
+      const arrivedMeanwhile = state.pendingConfirmations.filter(
+        (c) => !listed.has(c.confirmation_id) && !shownBefore.has(c.confirmation_id)
+      );
+      const asked = (c: ConfirmationItem) => Date.parse(c.created_at) || 0;
+      return {
+        pendingConfirmations: [...fromReply, ...arrivedMeanwhile].sort((a, b) => asked(a) - asked(b)),
+      };
+    }),
 
   // Accepts an updater so callers can merge into the current task: progress arrives
   // across several events and no single one carries every field.

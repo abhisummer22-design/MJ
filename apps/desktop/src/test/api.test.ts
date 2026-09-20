@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { ApiClient } from "../services/api";
+import { ApiClient, ApiError, isNoLongerWaiting } from "../services/api";
 
 describe("ApiClient", () => {
   let client: ApiClient;
@@ -157,5 +157,76 @@ describe("ApiClient", () => {
         }),
       })
     );
+  });
+
+  describe("pending confirmations", () => {
+    const waiting = {
+      confirmation_id: "conf-1",
+      task_id: "task-1",
+      step_id: "step-1",
+      tool_name: "system.delete_file",
+      risk_level: "HIGH",
+      title: "Delete report.txt",
+      description: "Delete a file",
+      target: "report.txt",
+      status: "PENDING",
+      created_at: "2026-09-20T10:00:00",
+      expires_at: "2026-09-20T10:05:00",
+    };
+
+    it("reads the list the engine sends as it is", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({ ok: true, json: async () => [waiting] } as Response);
+
+      await expect(client.getPendingConfirmations()).resolves.toEqual([waiting]);
+      expect(globalThis.fetch).toHaveBeenCalledWith("http://127.0.0.1:8765/confirmations/pending", expect.anything());
+    });
+
+    it("reads an empty list as nothing waiting", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({ ok: true, json: async () => [] } as Response);
+
+      await expect(client.getPendingConfirmations()).resolves.toEqual([]);
+    });
+
+    it("does not mistake an object around the list for the list", async () => {
+      // The engine's reply is the list itself. The app used to read `{ confirmations }` from it, so every question
+      // that was waiting looked absent, and nothing said so.
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ confirmations: [waiting] }),
+      } as Response);
+
+      await expect(client.getPendingConfirmations()).rejects.toThrow("Invalid response format");
+    });
+  });
+
+  describe("a failed answer", () => {
+    it("carries the HTTP status, so a question that is gone can be told from an outage", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        json: async () => ({
+          error: { code: "INVALID_REQUEST", message: "Confirmation 'conf-1' has expired and cannot be approved." },
+        }),
+      } as Response);
+
+      const failure = await client.approveConfirmation("conf-1").catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(ApiError);
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as ApiError).status).toBe(400);
+      expect((failure as ApiError).message).toBe("Confirmation 'conf-1' has expired and cannot be approved.");
+      expect(isNoLongerWaiting(failure)).toBe(true);
+    });
+
+    it("counts only 400 and 404 as a question that can no longer be answered", () => {
+      expect(isNoLongerWaiting(new ApiError("expired", 400))).toBe(true);
+      expect(isNoLongerWaiting(new ApiError("not found", 404))).toBe(true);
+      expect(isNoLongerWaiting(new ApiError("unauthorized", 401))).toBe(false);
+      expect(isNoLongerWaiting(new ApiError("engine starting", 503))).toBe(false);
+      expect(isNoLongerWaiting(new Error("Backend offline"))).toBe(false);
+      expect(isNoLongerWaiting(null)).toBe(false);
+      expect(isNoLongerWaiting(undefined)).toBe(false);
+    });
   });
 });

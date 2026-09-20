@@ -60,12 +60,13 @@ Run all three before believing anything works:
 ```bash
 cd apps/mj-engine && uv run pytest -q
 ```
-→ 1542 passed without `mj/tests/manual` (unit 1450, integration + e2e 92)
+→ 1574 passed without `mj/tests/manual` (unit 1482, integration + e2e 92; about 100 seconds). With
+`mj/tests/manual`: 76 more passed and 8 skipped (live internet and a physical display's brightness).
 
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
 ```
-→ 236 passed, typecheck clean, build clean
+→ 258 passed, typecheck clean, build clean
 
 ```bash
 cd apps/desktop/src-tauri && cargo test
@@ -195,6 +196,37 @@ the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, 
   is saved with `actions` metadata like any action reply. A second answer is refused (400) and never runs the
   action twice. Note the keyword router refuses "delete <path>" outright, so this path is reached through the
   AI model's `system__delete_file` call.
+- **An unanswered confirmation now expires for real, and the screen hears how every one ended** (2026-09-20).
+  Four faults hid each other. (1) Expiry was only checked when someone tried to approve, and the EXPIRED mark was
+  rolled back by the very 400 that refused the approval, so an unanswered row stayed PENDING for ever. (2) The
+  task behind it stayed `AWAITING_CONFIRMATION` for ever. (3) A decline (or an expiry) ends the task outside the
+  agent loop, so the loop's closing event never came and the UI kept its "Running · step 1 of 1" card and busy
+  orb. (4) `GET /confirmations/pending` returns a bare list but the app read `{confirmations: [...]}`, so nothing
+  that was waiting was ever restored after a relaunch. Fixing (4) alone would have put every stale row over the
+  app as a blocking window at each launch, which is why they were fixed together.
+  - *Engine:* `ConfirmationService.expire_overdue_confirmations` marks overdue PENDING rows EXPIRED with a
+    conditional UPDATE (an answer that landed a moment ago is never overwritten) and emits CONFIRMATION_RESOLVED.
+    `mj/confirmation/sweeper.py` runs it every `CONFIRMATION_SWEEP_SECONDS` (default 30, 0 turns it off, tests get
+    0 unless they ask), the first pass straight away at engine start, and lets go of each waiting task through
+    `ConfirmationFlow`, which cancels it and sends `AGENT_CANCELLED` (a decline sends it too). The pending list
+    expires overdue rows first and never offers one; the approve route commits the EXPIRED mark before it answers
+    400. An expiry is announced in the chat only if it is under 15 minutes old (`RECENT_EXPIRY`) or the user just
+    tried to approve; one found at start-up is only tidied up. Found on the way and closed: a second click on an
+    already approved row, after its window, would have rewritten it to EXPIRED (the rollback had been hiding
+    that); a decline for a task that had already finished would have marked it CANCELLED (`cancel_task`
+    overwrites any status); and every step that asks raises a new confirmation, so an old one lapsing must not
+    cancel a task that is waiting on a newer open one.
+  - *App:* `getPendingConfirmations` reads the list. `App` asks again every time the engine (re)appears and
+    applies the answer even when it is empty (`chatStore.reconcilePendingConfirmations`: the engine's list wins,
+    a question that arrived over the socket during the request is kept, oldest first). `ConfirmationModal` lets
+    go of a question the engine refuses with 400/404 (`isNoLongerWaiting`, from the new `ApiError.status`) rather
+    than leave a window over the app that no button can close.
+  - *Tests:* `mj/tests/unit/test_confirmation_lifecycle.py`; in the desktop tests `pendingConfirmations.test.tsx`
+    and additions to `api`, `chatStore` and `confirmation`. Each safeguard was broken on purpose (30 in the engine,
+    15 in the app) and a test failed every time. The same flow was also run on the real engine in-process (temp
+    database, websocket, scripted model): expiry by the sweep alone, on listing and on a late approve, a
+    decline, a relaunch with one old and one live question, approving the restored one: 40 checks, all passing.
+  - *Not seen live:* a real relaunch of the desktop app with a question waiting (manual checklist section 14).
 - **PC power, Wi-Fi/Bluetooth and screenshots** are tools now (`system.power_control`, `system.radio_control`,
   `system.screenshot`, each with its own package under `mj/tools/system/`).
   - *Power:* lock and cancel run at once; sleep and hibernate are MEDIUM risk with no prompt (sleep starts 5 s

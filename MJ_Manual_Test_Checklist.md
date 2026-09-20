@@ -118,8 +118,11 @@ Based on everything actually implemented and registered right now, including AI 
 - [ ] Trigger any HIGH-risk action (delete, overwrite) → confirmation prompt must appear in UI
 - [ ] Approve → the action really runs and MJ says how it went in the chat (approving used to only close the dialog and do nothing)
 - [ ] Approve twice quickly (double click) → runs once only
-- [ ] Reject → action does NOT proceed, nothing on disk changes, and MJ says it was not done
-- [ ] Let a confirmation sit unanswered for a while → should expire, not stay valid forever
+- [ ] Reject → action does NOT proceed, nothing on disk changes, MJ says it was not done, and the "Running · step 1 of 1" card and the busy orb go away (they used to stay)
+- [ ] Let a confirmation sit unanswered for 5 minutes → within about 30 seconds after that the window closes by itself, MJ says "Nobody answered in time, so it was not done…", the task card and the busy orb go away, and nothing is deleted
+- [ ] Close MJ completely while a confirmation is open, reopen it within 5 minutes → the same question is shown again and approving it still works (it used to be lost on every relaunch)
+- [ ] Close MJ with a confirmation open, reopen it after more than 5 minutes → no stale window over the app, and no old "nobody answered" message about a question from long ago
+- [ ] Put the PC to sleep with a confirmation open and wake it after 5+ minutes; click Approve on the stale window → the window closes, MJ says nobody answered in time, and nothing runs
 
 ## 15. Security / Permission Boundaries
 

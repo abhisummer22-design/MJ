@@ -31,6 +31,7 @@ from mj.api.routes.voice_ws import router as voice_ws_router
 from mj.api.routes.wake_ws import router as wake_ws_router
 from mj.api.routes.web import router as web_router
 from mj.api.routes.ws import router as ws_router
+from mj.confirmation.sweeper import run_confirmation_sweeper
 from mj.core.config import Settings, get_settings
 from mj.core.errors import ErrorDetail, ErrorResponse, MJEngineException
 from mj.core.logging import get_logger, request_id_ctx, setup_logging
@@ -147,10 +148,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         asyncio.create_task(_warmup_embedding_model())
         asyncio.create_task(_release_idle_embedding_model())
 
+    # 4. Expire the confirmations nobody answered, and let the tasks that were waiting for them go. The first pass
+    # also tidies up whatever the previous session left behind. An interval of 0 turns it off (tests, by default).
+    sweeper: asyncio.Task[None] | None = None
+    if settings.CONFIRMATION_SWEEP_SECONDS > 0:
+        sweeper = asyncio.create_task(
+            run_confirmation_sweeper(settings.CONFIRMATION_SWEEP_SECONDS, settings=settings),
+            name="confirmation-sweeper",
+        )
+    app.state.confirmation_sweeper = sweeper
+
     # Yield control to running application
     yield
 
-    # Clean shutdown: DB disposal & token cleanup
+    # Clean shutdown: stop the sweeper before the database it uses goes away, then DB disposal & token cleanup
+    if sweeper is not None:
+        sweeper.cancel()
+        await asyncio.gather(sweeper, return_exceptions=True)
     await close_database()
     token_mgr.cleanup_token_file()
     logger.info("Shutting down %s Engine... Cleanup complete.", settings.APP_NAME)

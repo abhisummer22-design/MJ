@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useChatStore } from "../state/chatStore";
+import type { ConfirmationItem } from "../types/api";
 
 describe("useChatStore Zustand State", () => {
   beforeEach(() => {
@@ -125,5 +126,83 @@ describe("useChatStore Zustand State", () => {
     });
     expect(useChatStore.getState().backendInfo?.service).toBe("mj-engine");
     expect(useChatStore.getState().backendInfo?.ai_reachable).toBe(true);
+  });
+});
+
+describe("useChatStore.reconcilePendingConfirmations", () => {
+  const ask = (id: string, minute: number, extra: Partial<ConfirmationItem> = {}): ConfirmationItem => ({
+    confirmation_id: id,
+    tool_name: "system.delete_file",
+    risk_level: "HIGH",
+    title: `Question ${id}`,
+    description: "Delete a file",
+    target: "report.txt",
+    status: "PENDING",
+    created_at: `2026-09-20T10:${String(minute).padStart(2, "0")}:00`,
+    ...extra,
+  });
+  const showing = () => useChatStore.getState().pendingConfirmations.map((c) => c.confirmation_id);
+  const reconcile = useChatStore.getState().reconcilePendingConfirmations;
+
+  beforeEach(() => {
+    useChatStore.getState().setPendingConfirmations([]);
+  });
+
+  it("shows what the engine lists when nothing was showing", () => {
+    reconcile([ask("a", 1), ask("b", 2)], new Set());
+
+    expect(showing()).toEqual(["a", "b"]);
+  });
+
+  it("drops a question the app was showing and the engine no longer lists: it was answered or it expired", () => {
+    useChatStore.getState().setPendingConfirmations([ask("a", 1), ask("b", 2)]);
+
+    reconcile([ask("a", 1)], new Set(["a", "b"]));
+
+    expect(showing()).toEqual(["a"]);
+  });
+
+  it("clears every question when the engine lists none", () => {
+    useChatStore.getState().setPendingConfirmations([ask("a", 1), ask("b", 2)]);
+
+    reconcile([], new Set(["a", "b"]));
+
+    expect(showing()).toEqual([]);
+  });
+
+  it("keeps a question that reached the app while it was asking, which the engine's older list cannot contain", () => {
+    useChatStore.getState().setPendingConfirmations([ask("a", 1)]);
+    const shownBeforeAsking = new Set(["a"]);
+    useChatStore.getState().addConfirmation(ask("c", 3)); // over the socket, while the request was in flight
+
+    reconcile([ask("a", 1)], shownBeforeAsking);
+
+    expect(showing()).toEqual(["a", "c"]);
+  });
+
+  it("drops nothing it was not told had been shown before", () => {
+    useChatStore.getState().setPendingConfirmations([ask("a", 1)]);
+
+    reconcile([ask("b", 2)]);
+
+    expect(showing()).toEqual(["a", "b"]);
+  });
+
+  it("shows a question once, with the engine's word over what the app had", () => {
+    useChatStore.getState().setPendingConfirmations([ask("a", 1, { description: "as the socket said" })]);
+
+    reconcile([ask("a", 1, { description: "as the engine says", expires_at: "2026-09-20T10:06:00" })], new Set(["a"]));
+
+    const [only, ...rest] = useChatStore.getState().pendingConfirmations;
+    expect(rest).toEqual([]);
+    expect(only.description).toBe("as the engine says");
+    expect(only.expires_at).toBe("2026-09-20T10:06:00");
+  });
+
+  it("puts the oldest question first, whatever order the engine lists them in", () => {
+    // The engine lists the newest first; the window shows the first one, and the oldest runs out of time first.
+    reconcile([ask("newest", 9), ask("middle", 5), ask("oldest", 1)], new Set());
+
+    expect(showing()).toEqual(["oldest", "middle", "newest"]);
   });
 });

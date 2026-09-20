@@ -139,16 +139,21 @@ class AgentController:
             settings_factory=get_settings,
         )
 
-    def schedule_confirmation_outcome(self, item: ConfirmationItem, settings: Settings | None = None) -> None:
+    def schedule_confirmation_outcome(
+        self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
+    ) -> None:
         """Act on the user's answer to a confirmation, in the background: run what was approved, drop what was declined.
 
-        Without this an approved action was never carried out: approving only marked the row.
+        Without this an approved action was never carried out: approving only marked the row. A confirmation that
+        ran out of time is dropped the same way; `announce` says whether to tell the chat (see `ConfirmationFlow.settle`).
         """
-        self.confirmations.schedule(item, settings)
+        self.confirmations.schedule(item, settings, announce=announce)
 
-    async def settle_confirmation(self, item: ConfirmationItem, settings: Settings | None = None) -> AgentResult | None:
+    async def settle_confirmation(
+        self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
+    ) -> AgentResult | None:
         """`schedule_confirmation_outcome`, but waited for, returning the result of the continued task if it ran."""
-        return await self.confirmations.settle(item, settings)
+        return await self.confirmations.settle(item, settings, announce=announce)
 
     @staticmethod
     def _provider_for(settings: Settings) -> Any:

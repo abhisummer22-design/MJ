@@ -82,6 +82,37 @@ class ConfirmationRepository:
         )
         return result.scalars().all()
 
+    async def list_pending_with_expiry(self, limit: int = 1000) -> Sequence[ConfirmationRecord]:
+        """PENDING confirmations that have an expiry, oldest first. Whether one is overdue is decided by the caller."""
+        result = await self.db.execute(
+            select(ConfirmationRecord)
+            .where(ConfirmationRecord.status == "PENDING", ConfirmationRecord.expires_at.is_not(None))
+            .order_by(ConfirmationRecord.created_at.asc())
+            .limit(limit)
+        )
+        return result.scalars().all()
+
+    async def mark_expired_if_pending(
+        self, confirmation_id: str, now: datetime | None = None
+    ) -> ConfirmationRecord | None:
+        """EXPIRED, but only if it is still PENDING, so an answer that landed a moment ago is never overwritten.
+
+        Returns the updated record, or None if it was no longer pending (or does not exist).
+        """
+        moment = now or datetime.now(UTC)
+        result = await self.db.execute(
+            update(ConfirmationRecord)
+            .where(ConfirmationRecord.confirmation_id == confirmation_id, ConfirmationRecord.status == "PENDING")
+            .values(status="EXPIRED", resolved_by="system_expiry", resolved_at=moment, updated_at=moment)
+        )
+        if not result.rowcount:
+            return None
+        await self.db.flush()
+        record = await self.get_by_id(confirmation_id)
+        if record is not None:
+            await self.db.refresh(record)
+        return record
+
     async def update_status(
         self,
         confirmation_id: str,
@@ -102,24 +133,3 @@ class ConfirmationRepository:
         await self.db.flush()
         await self.db.refresh(record)
         return record
-
-    async def expire_overdue(self, current_time: datetime | None = None) -> int:
-        """Mark all overdue pending confirmations as EXPIRED."""
-        now = current_time or datetime.now(UTC)
-        stmt = (
-            update(ConfirmationRecord)
-            .where(
-                ConfirmationRecord.status == "PENDING",
-                ConfirmationRecord.expires_at.is_not(None),
-                ConfirmationRecord.expires_at <= now,
-            )
-            .values(
-                status="EXPIRED",
-                resolved_by="system_expiry",
-                resolved_at=now,
-                updated_at=now,
-            )
-        )
-        res = await self.db.execute(stmt)
-        await self.db.flush()
-        return res.rowcount or 0

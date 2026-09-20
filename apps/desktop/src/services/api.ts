@@ -23,6 +23,27 @@ import type {
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 
+/** The engine answered, but not with success. `status` tells "it is gone" apart from "try again". */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/**
+ * Whether a failed answer to a confirmation means it can no longer be answered: the engine refuses (400) an
+ * approval that came too late or a question that was already answered, and does not know (404) one it lost.
+ * Anything else (offline, a timeout, a server error) may work on a second try, so it is not this.
+ */
+export function isNoLongerWaiting(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null | undefined)?.status;
+  return status === 400 || status === 404;
+}
+
 export class ApiClient {
   private baseUrl: string;
   private timeoutMs: number;
@@ -80,7 +101,7 @@ export class ApiClient {
         } catch {
           // Non-JSON error body fallback
         }
-        throw new Error(errorMessage);
+        throw new ApiError(errorMessage, response.status);
       }
 
       return (await response.json()) as T;
@@ -162,11 +183,15 @@ export class ApiClient {
   }
 
   /**
-   * Fetch all pending action confirmation requests.
+   * Fetch the action confirmations that are still waiting for an answer. The engine replies with the list itself,
+   * not an object around it; reading it as `{ confirmations }` used to make every question look absent.
    */
   public async getPendingConfirmations(): Promise<ConfirmationItem[]> {
-    const res = await this.request<{ confirmations: ConfirmationItem[] }>("/confirmations/pending");
-    return res.confirmations || [];
+    const res = await this.request<ConfirmationItem[]>("/confirmations/pending");
+    if (!Array.isArray(res)) {
+      throw new Error("Invalid response format received from MJ confirmations service.");
+    }
+    return res;
   }
 
   /**

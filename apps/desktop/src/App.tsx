@@ -36,7 +36,7 @@ export function App() {
   const messages = useChatStore((s) => s.messages);
   const loadMessages = useChatStore((s) => s.loadMessages);
   const pendingConfirmations = useChatStore((s) => s.pendingConfirmations);
-  const setPendingConfirmations = useChatStore((s) => s.setPendingConfirmations);
+  const reconcilePendingConfirmations = useChatStore((s) => s.reconcilePendingConfirmations);
   const setError = useChatStore((s) => s.setError);
   const clearMessages = useChatStore((s) => s.clearMessages);
   const triggerTaskRefresh = useChatStore((s) => s.triggerTaskRefresh);
@@ -45,7 +45,10 @@ export function App() {
   const hasLoadedHistory = useRef(false);
 
   useEffect(() => {
-    if (connectionStatus === "CONNECTED" && !hasLoadedHistory.current) {
+    if (connectionStatus !== "CONNECTED") return undefined;
+
+    // The conversation is read once per launch: after that the socket keeps it current.
+    if (!hasLoadedHistory.current) {
       hasLoadedHistory.current = true;
       api
         .getConversationHistory("default-session")
@@ -55,19 +58,27 @@ export function App() {
         .catch(() => {
           // Ignore background history fetch errors
         });
-
-      api
-        .getPendingConfirmations()
-        .then((confirmations) => {
-          if (confirmations && confirmations.length > 0) {
-            setPendingConfirmations(confirmations);
-          }
-        })
-        .catch(() => {
-          // Ignore background confirmation fetch errors
-        });
     }
-  }, [connectionStatus, loadMessages, setPendingConfirmations]);
+
+    // What is waiting for an answer is read every time the engine appears or comes back. A question can be
+    // raised, answered or run out of time while the app cannot hear the engine, and this list is all the app has
+    // to go on. It is applied even when empty: that is how a question that is gone stops being shown.
+    const shownBefore = new Set(useChatStore.getState().pendingConfirmations.map((c) => c.confirmation_id));
+    let superseded = false;
+    api
+      .getPendingConfirmations()
+      .then((confirmations) => {
+        if (!superseded) {
+          reconcilePendingConfirmations(confirmations, shownBefore);
+        }
+      })
+      .catch(() => {
+        // Ignore background confirmation fetch errors
+      });
+    return () => {
+      superseded = true;
+    };
+  }, [connectionStatus, loadMessages, reconcilePendingConfirmations]);
 
   const handleSendMessage = async (content: string) => {
     const trimmed = content.trim();
