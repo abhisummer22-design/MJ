@@ -1151,8 +1151,28 @@ body, html, #root {
 }
 
 .voice-inline-error {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
   padding: 0.45rem 0.65rem;
   font-size: 0.78rem;
+}
+
+.voice-error-message {
+  font-weight: 600;
+}
+
+.voice-error-hint {
+  color: #fecaca;
+  line-height: 1.45;
+}
+
+/* The browser's own wording: small and quiet, but there for whoever has to look into it. */
+.voice-error-detail {
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
 }
 
 .voice-retry-btn {

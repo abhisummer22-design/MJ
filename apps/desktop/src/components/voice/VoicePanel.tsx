@@ -101,21 +101,25 @@ export const VoicePanel: React.FC<VoicePanelProps> = ({ open, onClose }) => {
                 : effectiveStatus === "processing"
                 ? "Executing voice task..."
                 : error
-                ? "Microphone connection error"
+                ? error.label
                 : "Voice standby"}
             </span>
           </div>
 
           {error && (
             <div className="voice-error-container">
-              <div className="settings-error voice-inline-error">{error}</div>
+              <div className="settings-error voice-inline-error" role="alert">
+                <span className="voice-error-message">{error.message}</span>
+                {error.hint && <span className="voice-error-hint">{error.hint}</span>}
+                {error.detail && <span className="voice-error-detail">{error.detail}</span>}
+              </div>
               <button
                 type="button"
                 className="voice-retry-btn"
                 onClick={start}
                 aria-label="Retry voice connection"
               >
-                ↻ Retry Microphone
+                {error.kind === "microphone" ? "↻ Retry Microphone" : "↻ Retry"}
               </button>
             </div>
           )}

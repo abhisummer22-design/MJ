@@ -10,6 +10,7 @@
  */
 
 import { downsampleBuffer, floatTo16BitPCM, int16ToFloat32 } from "../audio/pcm";
+import { openMicrophone } from "./microphone";
 import { getWebSocketUrl } from "./websocket";
 
 export type VoiceStatus = "idle" | "connecting" | "listening" | "error";
@@ -63,7 +64,7 @@ export class VoiceClient {
   public async start(sessionId: string = "voice-session"): Promise<void> {
     this.callbacks.onStatusChange?.("connecting");
 
-    this.micStream = await navigator.mediaDevices.getUserMedia({
+    this.micStream = await openMicrophone({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
 

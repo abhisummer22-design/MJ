@@ -66,7 +66,7 @@ cd apps/mj-engine && uv run pytest -q
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
 ```
-→ 258 passed, typecheck clean, build clean
+→ 280 passed, typecheck clean, build clean
 
 ```bash
 cd apps/desktop/src-tauri && cargo test
@@ -320,6 +320,34 @@ context, so reusing one React-rendered canvas meant a second open drew nothing.
 A `PanelErrorBoundary` wraps the dashboard and the sphere separately: if either fails to
 render, the failure shows as text on screen instead of an empty panel that looks identical
 to a working one doing nothing.
+
+### 5.4 The microphone can be refused from outside the app: "Could not start audio source"
+
+Voice mode and the wake word listen through the browser's `getUserMedia`, which in the desktop
+app is Microsoft's WebView2 runtime (`msedgewebview2.exe`), not Edge. On the managed laptop this
+failed with `NotReadableError: Could not start audio source` in every WebView2 host (MJ's own
+window, and a stand-alone test host built for the purpose), while Edge, running the same page on
+the same origin against the same microphone, opened it 7 times out of 7 (MJ's exact constraints,
+and the wake, voice and orb streams at once). Windows privacy was Allow everywhere and no policy
+blocked it; what differed was the program. The laptop runs Kaspersky Endpoint Security, whose
+audio-stream protection lets only Trusted programs receive audio and blocks the rest without any
+error, and `msedgewebview2.exe` lives in a versioned folder that changes with every runtime update,
+so after an update it is a new program to it. That cause fits everything seen but was not
+confirmed: the rules cannot be read from outside.
+
+- Changing the constraints or retrying cannot fix it. The program has to be allowed in the
+  security software (every version of `C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe`),
+  and MJ restarted. New Teams uses the same runtime and is affected the same way.
+- What MJ does now (`services/microphone.ts`): the Voice panel says which of four things happened
+  (blocked, no microphone, could not start, no media API) and what to do about it, keeps the
+  browser's own wording underneath, and calls a failed connection to the voice service a connection
+  error rather than a microphone one. It also releases the microphone when the connection fails
+  after it was opened; it used to stay live behind the error message.
+- To tell this from an MJ bug: run the same `getUserMedia` calls in Edge and in a WebView2 host.
+  Edge working while every WebView2 host fails means the program is being refused, not the app.
+- Not done: the wake word still fails silently (it swallows the error, so the header just shows
+  it is not listening); and capturing the microphone outside WebView2 (Rust or the engine) as a
+  way round, which would probably meet the same refusal in `mj-desktop.exe` or `python.exe`.
 
 ---
 

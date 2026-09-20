@@ -3,17 +3,39 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MicrophoneError } from "../services/microphone";
 import { VoiceClient, type VoiceStatus, type VoiceToolStatusDetail } from "../services/voiceClient";
 import { api } from "../services/api";
 import { getErrorMessage } from "../utils/errors";
 import { useChatStore } from "../state/chatStore";
+
+/** What the voice panel shows when voice mode cannot start or breaks: what happened and, for the microphone, what to do. */
+export interface VoiceError {
+  kind: "microphone" | "connection";
+  /** Short, for the status line. */
+  label: string;
+  message: string;
+  hint?: string;
+  /** The browser's own wording, kept for whoever has to look into it. */
+  detail?: string;
+}
+
+const CONNECTION_LABEL = "Voice connection error";
+
+function voiceErrorFrom(err: unknown): VoiceError {
+  if (err instanceof MicrophoneError) {
+    const { label, message, hint, detail } = err.problem;
+    return { kind: "microphone", label, message, hint, detail };
+  }
+  return { kind: "connection", label: CONNECTION_LABEL, message: getErrorMessage(err, "Failed to start voice mode") };
+}
 
 export function useVoice() {
   const [status, setStatus] = useState<VoiceStatus>("idle");
   const [userTranscript, setUserTranscript] = useState("");
   const [assistantTranscript, setAssistantTranscript] = useState("");
   const [toolStatus, setToolStatus] = useState<VoiceToolStatusDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<VoiceError | null>(null);
   const clientRef = useRef<VoiceClient | null>(null);
   const setVoiceStatus = useChatStore((s) => s.setVoiceStatus);
 
@@ -54,7 +76,7 @@ export function useVoice() {
         setVoiceStatus("listening");
       },
       onError: (message) => {
-        setError(message);
+        setError({ kind: "connection", label: CONNECTION_LABEL, message });
         setStatus("error");
         setVoiceStatus("error");
       },
@@ -64,10 +86,13 @@ export function useVoice() {
     try {
       await client.start();
     } catch (err) {
+      // Whatever was opened before the failure must not stay live behind an error message: when it is the connection
+      // that failed, the microphone is already open, and nothing else holds a reference to the client to close it.
+      client.stop();
       clientRef.current = null;
       setStatus("idle");
       setVoiceStatus(null);
-      setError(getErrorMessage(err, "Failed to start voice mode"));
+      setError(voiceErrorFrom(err));
     }
   }, [setVoiceStatus]);
 
