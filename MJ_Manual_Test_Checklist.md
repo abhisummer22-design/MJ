@@ -116,8 +116,9 @@ Based on everything actually implemented and registered right now, including AI 
 ## 14. Confirmation Flow (HIGH-risk actions)
 
 - [ ] Trigger any HIGH-risk action (delete, overwrite) → confirmation prompt must appear in UI
-- [ ] Approve → action proceeds
-- [ ] Reject → action does NOT proceed, nothing on disk changes
+- [ ] Approve → the action really runs and MJ says how it went in the chat (approving used to only close the dialog and do nothing)
+- [ ] Approve twice quickly (double click) → runs once only
+- [ ] Reject → action does NOT proceed, nothing on disk changes, and MJ says it was not done
 - [ ] Let a confirmation sit unanswered for a while → should expire, not stay valid forever
 
 ## 15. Security / Permission Boundaries
@@ -172,6 +173,34 @@ Based on everything actually implemented and registered right now, including AI 
 - [ ] Close the Tauri app fully, reopen via `start.bat` → engine should come back healthy, chat history intact, remembered facts intact
 - [ ] Turn off the AI gateway AND don't have Groq/Gemini configured, ask something → should say AI is unreachable, not hang forever
 - [ ] Turn gateway back on → should recover without restarting the whole app
+
+## 23. PC Power (`system.power_control`) — needs the AI model, not the keyword fallback
+
+Do these on a PC where you can afford to lose the session, and save your work first.
+
+- [ ] `screen lock karo` → screen locks at once, no question asked
+- [ ] `pc sleep kar do` → a reply appears, then the PC sleeps about 5 seconds later. Say `cancel` inside those 5 seconds → it should stay awake
+- [ ] `pc band karo` / `shutdown karo` → a confirmation appears first. **Reject** → nothing happens. Then ask again and **approve** → MJ says it will shut down in 15 seconds
+- [ ] `shutdown cancel karo` inside those 15 seconds → the shutdown is cancelled ("Cancelled. The PC will stay on.")
+- [ ] `restart karo` → confirmation first, then a 15 second countdown; `cancel` stops it
+- [ ] `sign out karo` → confirmation first
+- [ ] `hibernate karo` → hibernates, or says plainly that hibernation is not enabled on this PC
+- **Caveat:** apps with unsaved work are never force-closed; Windows may show its own "this app is preventing shutdown" screen.
+
+## 24. Wi-Fi / Bluetooth (`system.radio_control`) — needs the AI model
+
+- [ ] `wifi on hai?` / `bluetooth on hai?` → says the real state (a PC without Bluetooth should say so)
+- [ ] `bluetooth chalu karo` → turns on, no question asked
+- [ ] `wifi band karo` → confirmation first (it can cut your connection, and the AI link if it is over Wi-Fi). Reject → Wi-Fi stays on
+- [ ] Approve `bluetooth band karo` → Bluetooth turns off and MJ says so; check the real toggle in Windows Quick Settings agrees
+- **Caveat:** if Windows says "airplane mode" or "hardware switch", MJ cannot override it and will say so.
+
+## 25. Screenshot (`system.screenshot`) — needs the AI model
+
+- [ ] `screenshot lo` → a PNG appears in `Pictures\Screenshots` named `MJ-screenshot-<date>_<time>.png`; open it and check it shows your real screen, all monitors, sharp (not blurry, not black)
+- [ ] `5 second baad screenshot lo` → waits, then captures (use it to switch to another window first)
+- [ ] Lock the screen, wait, then `screenshot lo` from another device or voice → MJ should warn that the picture is one flat colour
+- **Caveat:** the picture is only saved on the PC; it is never sent to the AI model.
 
 ---
 

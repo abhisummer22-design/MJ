@@ -60,7 +60,7 @@ Run all three before believing anything works:
 ```bash
 cd apps/mj-engine && uv run pytest -q
 ```
-→ 1324 passed without `mj/tests/manual` (unit 1232, integration + e2e 92)
+→ 1506 passed without `mj/tests/manual` (unit 1414, integration + e2e 92)
 
 ```bash
 pnpm test:desktop && pnpm typecheck && pnpm build:desktop
@@ -154,12 +154,12 @@ answered 17 with a chat reply, and even a correct route ended in "All 1 task ste
 the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, so text chat now does the same.
 
 - **Where:** `mj/agent/llm_turn.py` (the turn), `mj/agent/llm_tools.py` (what the model may call), opened
-  from `api/routes/ws.py` before the keyword router. One streaming request carries a 16-tool catalogue: if the
+  from `api/routes/ws.py` before the keyword router. One streaming request carries a 19-tool catalogue: if the
   model just answers, that is the reply; if it asks for tools they run through the same `AgentLoop`
   (permission, confirmation, verification, recovery), then the model words the real outcome. The keyword
   router is still the fallback when the model is off, unreachable, cannot call functions, or is slower than
   `AGENT_LLM_ROUTER_TIMEOUT`. Switch: `AGENT_LLM_ROUTING` (`auto`/`on`/`off`; off under `APP_ENV=test`).
-- **The catalogue is deliberately small.** The registry has 48 tools, mostly aliases (~15k tokens; a local
+- **The catalogue is deliberately small.** The registry has 51 tools, mostly aliases (~15k tokens; a local
   model has 4k of context). The model gets one tool per capability, schemas flattened for Gemini's strictness,
   and never gets to set backend-only arguments (`overwrite_authorized`, `force`, `dry_run`...): `prepare_llm_call`
   strips them and sends any delete to `system.delete_file`, which asks first.
@@ -179,10 +179,45 @@ the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, 
   `uv run python scripts/check_ai.py gemini` on the PC after adding the key; it tests chat, function calling
   and streamed function calling, and never prints the key. Settings now has "Which AI answers first" (the
   default order asks the local model first, so a Gemini key alone is only a backup).
-- **Known gaps:** approving a confirmation (`POST /confirmations/{id}/approve`) only marks the row, nothing
-  resumes the task, so deletes and overwrites can be asked for but never complete. No tools exist for Wi-Fi,
-  Bluetooth, screenshots, locking or shutting down (the model says so instead of guessing). The keyword
-  router still has its own wrong routes; a message is only sent there when the model cannot be used.
+- **Approving a confirmation now runs the task** (`mj/agent/confirmation_flow.py`). It used to only mark the
+  row APPROVED, so a delete could be asked for, approved and never happen. Now the waiting task is saved as
+  `AWAITING_CONFIRMATION`; the approve/reject routes record the answer, hand it to
+  `AgentController.schedule_confirmation_outcome` and return at once; and in the background an approval
+  continues the stored task from the step that was waiting (earlier steps are not repeated; the permission
+  engine still checks the approval is for exactly that tool, target and arguments and has not expired, and
+  recovery retries honour it too), while a decline cancels the task. Either way the outcome reaches the chat
+  as an ordinary reply (a `resume-...` request id over the RESPONSE_* events, so the UI needed no change) and
+  is saved with `actions` metadata like any action reply. A second answer is refused (400) and never runs the
+  action twice. Note the keyword router refuses "delete <path>" outright, so this path is reached through the
+  AI model's `system__delete_file` call.
+- **PC power, Wi-Fi/Bluetooth and screenshots** are tools now (`system.power_control`, `system.radio_control`,
+  `system.screenshot`, each with its own package under `mj/tools/system/`).
+  - *Power:* lock and cancel run at once; sleep and hibernate are MEDIUM risk with no prompt (sleep starts 5 s
+    later so the reply can be delivered, and `cancel` stops it); sign out, restart and shutdown always ask
+    first, and shutdown/restart count down 15 s so "cancel" (`shutdown /a`) works. Applications are never
+    forced closed (`/f`).
+  - *Radios:* the WinRT `Windows.Devices.Radios` API through one PowerShell script, no administrator rights.
+    Status and turning on need no prompt; turning off asks first (it can cut the connection MJ is used over).
+  - *Screenshots:* GDI capture of the whole virtual desktop with a small PNG encoder of our own (Pillow is only
+    a transitive dependency), saved in `Pictures\Screenshots` or `SCREENSHOT_DIR`. Only the path and size are
+    returned; the image never goes to the model. A one-colour picture is flagged `blank`: on a locked or
+    switched-off screen Windows hands back black (seen on the dev laptop), and the tool says so.
+  - *Safety design, do not weaken it:* (1) the security check fails towards asking. `assess_tool_risk` treats
+    any action it does not recognise as the most serious one (`power_confirmation_tier`,
+    `radio_needs_confirmation`), because the tool accepts spellings ("reboot", "log off") that a check of the
+    raw text would miss. (2) An approval is bound to the exact action (`security/confirmation.py`, step 7), so
+    "restart" cannot be replayed as "shutdown". (3) The real power and radio backends refuse to act under
+    `APP_ENV=test`, so no test or end-to-end run can shut down, lock, sleep or cut the Wi-Fi of the machine it
+    runs on; tests use fake backends and command runners.
+  - *Not done / not seen:* the keyword router does not know these tools (they work when the AI model picks
+    them). Turning Wi-Fi or Bluetooth off, sleeping and locking were exercised only against fakes and the
+    confirmation gate, never on real hardware; only the read-only radio status and a screenshot ran for real.
+    A screenshot of an unlocked screen has not been looked at yet: say "screenshot lo" once on the PC and open
+    the file. The model was not re-measured with the new tools (the PC was off): re-run the multi-turn check.
+  - *Token cost:* the 19-tool catalogue is 9.6k characters (8.3k before), so a request is roughly 3.3k tokens
+    of Ollama's default 4k context. Set `OLLAMA_CONTEXT_LENGTH=8192` on the PC before adding anything more.
+- **Known gap:** the keyword router still has its own wrong routes; a message is only sent there when the
+  model cannot be used.
 - **Security fix that came with it:** `system.file_operations` with `operation: delete` was ALLOWed without
   confirmation (only the words of the target were checked). `assess_tool_risk` now reads `operation`.
 
