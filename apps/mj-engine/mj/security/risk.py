@@ -506,6 +506,30 @@ DEFAULT_TOOL_POLICIES: Final[dict[str, ToolPolicy]] = {
         description="Change screen brightness",
         policy_id="sys_bright_policy",
     ),
+    "system.power_control": ToolPolicy(
+        tool_name="system.power_control",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=False,
+        description="Lock the screen or cancel a pending shutdown",
+        policy_id="sys_power_control_policy",
+    ),
+    "system.radio_control": ToolPolicy(
+        tool_name="system.radio_control",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=False,
+        description="Turn Wi-Fi or Bluetooth on, or check whether it is on",
+        policy_id="sys_radio_control_policy",
+    ),
+    "system.screenshot": ToolPolicy(
+        tool_name="system.screenshot",
+        risk_level=RiskLevel.LOW,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=False,
+        description="Save a screenshot of the screen as a PNG file",
+        policy_id="sys_screenshot_policy",
+    ),
     "system.close_app": ToolPolicy(
         tool_name="system.close_app",
         risk_level=RiskLevel.MEDIUM,
@@ -574,6 +598,34 @@ DEFAULT_TOOL_POLICIES: Final[dict[str, ToolPolicy]] = {
 }
 
 
+ESCALATED_POLICIES: Final[dict[str, ToolPolicy]] = {
+    "power_suspend": ToolPolicy(
+        tool_name="system.power_control",
+        risk_level=RiskLevel.MEDIUM,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=False,
+        description="Put the PC to sleep or hibernate it",
+        policy_id="sys_power_suspend_policy",
+    ),
+    "power_off": ToolPolicy(
+        tool_name="system.power_control",
+        risk_level=RiskLevel.HIGH,
+        side_effect=SideEffectType.IRREVERSIBLE_SIDE_EFFECT,
+        confirmation_required=True,
+        description="Shut down, restart or sign out of the PC (Confirmation Required)",
+        policy_id="sys_power_off_policy",
+    ),
+    "radio_off": ToolPolicy(
+        tool_name="system.radio_control",
+        risk_level=RiskLevel.MEDIUM,
+        side_effect=SideEffectType.REVERSIBLE_SIDE_EFFECT,
+        confirmation_required=True,
+        description="Turn Wi-Fi or Bluetooth off (Confirmation Required)",
+        policy_id="sys_radio_off_policy",
+    ),
+}
+"""Policies a tool moves to when what it is asked to do is more serious than the tool's usual work."""
+
 _DELETE_OPERATIONS = frozenset({"delete", "del", "remove", "erase"})
 """Values of a file tool's `operation` argument that destroy the source."""
 
@@ -605,6 +657,22 @@ def assess_tool_risk(
             if any(w in t_lower or w in goal_lower for w in ("overwrite", "force", "replace", "over write")):
                 over_policy = DEFAULT_TOOL_POLICIES["system.file_overwrite"]
                 return over_policy.risk_level, over_policy.side_effect, over_policy
+
+        # One power tool and one radio tool cover both harmless and disruptive actions, so the action decides.
+        # Both checks lean towards asking: an action they do not recognise counts as the disruptive one.
+        if tool_name == "system.power_control":
+            from mj.tools.system.power.models import power_confirmation_tier
+
+            tier = power_confirmation_tier(arguments)
+            if tier != "none":
+                escalated = ESCALATED_POLICIES["power_off" if tier == "confirm" else "power_suspend"]
+                return escalated.risk_level, escalated.side_effect, escalated
+        if tool_name == "system.radio_control":
+            from mj.tools.system.radios.models import radio_needs_confirmation
+
+            if radio_needs_confirmation(arguments):
+                escalated = ESCALATED_POLICIES["radio_off"]
+                return escalated.risk_level, escalated.side_effect, escalated
 
         return policy.risk_level, policy.side_effect, policy
 

@@ -22,11 +22,14 @@ from mj.tools.system.open_location import (
     OpenLocationTool,
     OpenSystemLocationTool,
 )
+from mj.tools.system.power_control import PowerControlTool
 from mj.tools.system.process_monitor import (
     GetProcessesTool,
     ListProcessesTool,
     ProcessMonitorTool,
 )
+from mj.tools.system.radio_control import RadioControlTool
+from mj.tools.system.screenshot import ScreenshotTool
 from mj.tools.system.search_files import FindFilesTool, SearchFilesTool
 from mj.tools.system.system_info import GetSystemInfoTool
 from mj.tools.system.system_overview import (
@@ -133,6 +136,10 @@ def get_default_tool_registry() -> ToolRegistry:
         reg.register(RestoreWindowTool())
         reg.register(CloseWindowTool())
         reg.register(SnapWindowTool())
+        # PC power state, wireless radios and screenshots
+        reg.register(PowerControlTool())
+        reg.register(RadioControlTool())
+        reg.register(ScreenshotTool())
         # Controlled File Operations (Phase 2.12)
         reg.register(FileOperationsTool())
         reg.register(RenameFileTool())

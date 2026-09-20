@@ -78,7 +78,11 @@ def test_the_specs_use_only_portable_schema_keywords():
 
 
 def test_the_whole_catalogue_stays_small_enough_for_a_4k_context_model():
-    """Measured at ~2k tokens (8 chars per 2 tokens or so). The registry as it stands is ~15k."""
+    """Measured at ~2k tokens for the first 16 tools (8 chars per 2 tokens or so); 19 tools are ~9.7k chars.
+
+    The registry as it stands is ~15k tokens. Every tool added here costs the model room for the conversation,
+    so raising this limit should be a decision, not a side effect.
+    """
     text = json.dumps(build_llm_tool_specs(get_default_tool_registry()), separators=(",", ":"))
 
     assert len(text) < 10_500, f"{len(text)} chars is over the budget"
@@ -99,6 +103,52 @@ def test_deleting_is_not_offered_through_the_general_file_tool():
 
     assert by_name["system__file_operations"]["properties"]["operation"]["enum"] == ["rename", "copy", "move"]
     assert "delete" not in json.dumps(by_name["system__file_operations"]["properties"]["operation"])
+
+
+def test_the_pc_control_tools_are_offered_with_what_a_model_needs_to_call_them():
+    by_name = {s["function"]["name"]: s["function"]["parameters"] for s in build_llm_tool_specs(get_default_tool_registry())}
+
+    power = by_name["system__power_control"]
+    assert power["required"] == ["action"]
+    assert list(power["properties"]) == ["action"]  # the countdown length is not the model's to choose
+    assert power["properties"]["action"]["enum"] == ["lock", "sleep", "hibernate", "sign_out", "restart", "shutdown", "cancel"]
+
+    radio = by_name["system__radio_control"]
+    assert set(radio["required"]) == {"radio", "action"}
+    assert radio["properties"]["radio"]["enum"] == ["wifi", "bluetooth"]
+    assert radio["properties"]["action"]["enum"] == ["on", "off", "status"]
+
+    screenshot = by_name["system__screenshot"]
+    assert "required" not in screenshot  # a plain "screenshot lo" needs no argument
+    assert (screenshot["properties"]["delay_seconds"]["minimum"], screenshot["properties"]["delay_seconds"]["maximum"]) == (0, 10)
+
+
+def test_calls_for_the_pc_control_tools_resolve_and_keep_their_arguments():
+    for name in ("system__power_control", "system__radio_control", "system__screenshot"):
+        assert resolve_llm_tool_name(name) == name.replace("__", ".")
+
+    assert prepare_llm_call("system.power_control", {"action": "shutdown", "confirmation_id": "forged"}) == (
+        "system.power_control",
+        {"action": "shutdown"},  # an approval is never something a model can supply
+    )
+    assert prepare_llm_call("system.radio_control", {"radio": "wifi", "action": "off"}) == (
+        "system.radio_control",
+        {"radio": "wifi", "action": "off"},
+    )
+
+
+def test_the_guidance_only_names_tools_the_model_is_offered():
+    """A tool named in the instructions but missing from the catalogue sends the model after something it cannot call."""
+    import re
+
+    from mj.agent.llm_turn import TOOL_USE_GUIDANCE
+
+    offered = {to_llm_name(name) for name in LLM_TOOL_NAMES}
+    mentioned = set(re.findall(r"(?:system|browser|web)__\w+", TOOL_USE_GUIDANCE))
+
+    assert mentioned and mentioned <= offered, f"named but not offered: {mentioned - offered}"
+    assert {"system__radio_control", "system__power_control"} <= mentioned
+    assert "Wi-Fi, Bluetooth, screenshots" not in TOOL_USE_GUIDANCE, "these can be done now; the guidance says they cannot"
 
 
 def test_arguments_a_model_must_not_leave_out_are_required():

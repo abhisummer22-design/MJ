@@ -9,6 +9,7 @@ from mj.verification.strategies import (
     NoVerificationStrategy,
     ProcessMonitorVerificationStrategy,
     ProcessVerificationStrategy,
+    ScreenshotVerificationStrategy,
     StructureValidationStrategy,
     SystemOverviewVerificationStrategy,
     VolumeVerificationStrategy,
@@ -49,6 +50,7 @@ def get_default_verification_registry() -> VerificationRegistry:
     if _default_verification_registry is None:
         reg = VerificationRegistry()
         reg.register(WebSearchVerificationStrategy())
+        reg.register(ScreenshotVerificationStrategy())
         reg.register(FileOperationVerificationStrategy())
         reg.register(WindowVerificationStrategy())
         reg.register(SystemOverviewVerificationStrategy())

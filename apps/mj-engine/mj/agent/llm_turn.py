@@ -82,8 +82,12 @@ Never answer such a request from memory, and never say it is done without callin
 If a needed detail is missing or unclear, ask one short question instead of calling.
 - Call one function per action. Call several in one turn only when the user asked for several separate things.
 - Greetings, opinions, explanations and general knowledge need no function: just answer.
-- If no provided function can do what was asked (for example Wi-Fi, Bluetooth, screenshots, locking or \
-shutting down the PC), say plainly that MJ cannot do that yet. Do not use a different function to approximate it.
+- If no provided function can do what was asked (for example sending email, installing software or \
+changing Windows settings), say plainly that MJ cannot do that yet. Do not use a different function to \
+approximate it.
+- Wi-Fi and Bluetooth are switched with system__radio_control. Locking, sleeping, restarting and shutting down \
+the PC use system__power_control ("pc band karo" = shut down). Call the function straight away: the app itself \
+asks the user to confirm anything risky, so do not ask first.
 - Websites (YouTube, Gmail, Google and so on) are opened with browser__navigate and a full https URL, never \
 with system__open_application, which is for desktop programs.
 - Deleting files always goes through system__delete_file, which asks the user to confirm first.

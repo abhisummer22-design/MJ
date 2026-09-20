@@ -6,6 +6,16 @@ from mj.confirmation.models import ConfirmationItem
 from mj.domain.enums import ConfirmationStatus
 from mj.security.models import PermissionEvaluationInput
 
+# The arguments that say what these tools will do. An approval covers exactly those, as the user saw them.
+_BOUND_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "system.power_control": ("action",),
+    "system.radio_control": ("radio", "action"),
+}
+
+
+def _plain(value: object) -> str:
+    return str(getattr(value, "value", value) or "").strip().lower()
+
 
 def validate_confirmation_binding(
     confirmation: ConfirmationItem,
@@ -93,6 +103,17 @@ def validate_confirmation_binding(
             return False, (
                 f"Confirmation destination mismatch: approved for destination '{conf_dst}', "
                 f"attempting execution with modified destination '{req_dst}'."
+            )
+
+    # 7. Power and radio actions: an approval for "restart" cannot be replayed as "shutdown", nor one for
+    #    turning Bluetooth off as turning Wi-Fi off. A missing value counts as different from a given one.
+    for name in _BOUND_ARGUMENTS.get(input_data.tool_name or "", ()):
+        approved = _plain((confirmation.arguments_summary or {}).get(name))
+        requested = _plain((input_data.action_arguments or {}).get(name))
+        if approved != requested:
+            return False, (
+                f"Confirmation {name} mismatch: approved for '{approved or 'nothing'}', "
+                f"attempting execution with '{requested or 'nothing'}'."
             )
 
     return True, "Confirmation binding verified."

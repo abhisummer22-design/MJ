@@ -1103,6 +1103,102 @@ class WebSearchVerificationStrategy(BaseVerificationStrategy):
         )
 
 
+class ScreenshotVerificationStrategy(BaseVerificationStrategy):
+    """Verifies that a screenshot is really on disk, and is a PNG of the size the tool reported."""
+
+    name = "SCREENSHOT_VERIFICATION"
+
+    def supports(self, tool_name: str) -> bool:
+        return tool_name == "system.screenshot"
+
+    async def verify(
+        self,
+        tool_call: ToolCall,
+        tool_result: ToolResult,
+        observer: SystemObserver,
+        timeout_seconds: float = 5.0,
+    ) -> VerificationResult:
+        if not tool_result.success or not isinstance(tool_result.data, dict):
+            return VerificationResult(
+                status=VerificationStatus.FAILED,
+                verified=True,
+                evidence="The screenshot tool returned a failure or an unreadable result.",
+                expected="A screenshot file on disk",
+                actual="Execution failed",
+                error=tool_result.error.message if tool_result.error else "Execution failed",
+                quality=VerificationQuality.FAILED,
+                strategy_name=self.name,
+            )
+
+        data = tool_result.data
+        if data.get("status") == "DRY_RUN":
+            return VerificationResult(
+                status=VerificationStatus.NOT_REQUIRED,
+                verified=True,
+                evidence="Dry run: nothing was captured.",
+                expected="N/A",
+                actual="N/A",
+                expected_state={},
+                actual_state={},
+                quality=VerificationQuality.EXACT,
+                strategy_name=self.name,
+            )
+
+        path = str(data.get("path") or "")
+        expected_state = {"path": path, "width": data.get("width"), "height": data.get("height")}
+        observation = observer.observe_filesystem(
+            path=path, task_id=tool_call.task_id, step_id=tool_call.step_id, call_id=tool_call.call_id
+        )
+        size = observation.data.get("size_bytes")
+        if not path or not observation.data.get("is_file") or not size:
+            return VerificationResult(
+                status=VerificationStatus.FAILED,
+                verified=True,
+                evidence=f"No screenshot file was found at '{path}'.",
+                expected="A non-empty PNG file on disk",
+                actual="Missing or empty",
+                error="The screenshot file is missing",
+                expected_state=expected_state,
+                actual_state={"exists": bool(observation.data.get("exists")), "size_bytes": size},
+                quality=VerificationQuality.FAILED,
+                strategy_name=self.name,
+            )
+
+        from mj.tools.system.capture.png import read_png_size
+
+        try:
+            with open(path, "rb") as handle:
+                dimensions = read_png_size(handle.read(24))
+        except OSError:
+            dimensions = None
+        actual_state = {"size_bytes": size, "png_size": list(dimensions) if dimensions else None}
+        if dimensions != (data.get("width"), data.get("height")):
+            return VerificationResult(
+                status=VerificationStatus.FAILED,
+                verified=True,
+                evidence=f"'{path}' is not a PNG of the reported {data.get('width')}x{data.get('height')}.",
+                expected=f"PNG of {data.get('width')}x{data.get('height')}",
+                actual=f"PNG size {dimensions}",
+                error="The screenshot file is not the picture that was reported",
+                expected_state=expected_state,
+                actual_state=actual_state,
+                quality=VerificationQuality.FAILED,
+                strategy_name=self.name,
+            )
+
+        return VerificationResult(
+            status=VerificationStatus.VERIFIED,
+            verified=True,
+            evidence=f"Screenshot verified: a {dimensions[0]}x{dimensions[1]} PNG of {size} bytes exists at '{path}'.",
+            expected="A PNG file of the reported size on disk",
+            actual=f"{dimensions[0]}x{dimensions[1]} PNG, {size} bytes",
+            expected_state=expected_state,
+            actual_state=actual_state,
+            quality=VerificationQuality.EXACT,
+            strategy_name=self.name,
+        )
+
+
 class NoVerificationStrategy(BaseVerificationStrategy):
     """Fallback strategy for tools requiring no external post-condition verification."""
 

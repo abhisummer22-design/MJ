@@ -70,6 +70,27 @@ class CapabilityRegistry:
                 reason=None if sys.platform == "win32" else "Windows window management is supported only on Windows OS",
             ),
             SystemCapability(
+                name="power",
+                available=sys.platform == "win32",
+                state=CapabilityState.AVAILABLE if sys.platform == "win32" else CapabilityState.UNAVAILABLE,
+                description="Lock, sleep, hibernate, sign out, restart, and shut down the PC",
+                reason=None if sys.platform == "win32" else "Power control is supported only on Windows OS",
+            ),
+            SystemCapability(
+                name="radios",
+                available=sys.platform == "win32",
+                state=CapabilityState.AVAILABLE if sys.platform == "win32" else CapabilityState.UNAVAILABLE,
+                description="Turn Wi-Fi and Bluetooth on or off and check whether they are on",
+                reason=None if sys.platform == "win32" else "Wi-Fi and Bluetooth control is supported only on Windows OS",
+            ),
+            SystemCapability(
+                name="screenshot",
+                available=sys.platform == "win32",
+                state=CapabilityState.AVAILABLE if sys.platform == "win32" else CapabilityState.UNAVAILABLE,
+                description="Screenshots of the whole screen saved as PNG files",
+                reason=None if sys.platform == "win32" else "Screenshots are supported only on Windows OS",
+            ),
+            SystemCapability(
                 name="web_search",
                 available=True,
                 state=CapabilityState.AVAILABLE,

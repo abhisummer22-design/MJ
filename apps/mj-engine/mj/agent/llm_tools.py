@@ -1,6 +1,6 @@
 """The tools an LLM may call from text chat, in the compact form function calling needs.
 
-The registry holds 48 tools, but most are aliases of a few (`system.get_volume` and `system.set_volume`
+The registry holds around 50 tools, but most are aliases of a few (`system.get_volume` and `system.set_volume`
 are `system.volume_control` with the action fixed; eleven window tools share one schema). Offering all
 of them costs ~15k tokens per request, which a 4k-context local model cannot even hold, and gives the
 model twelve near-identical ways to say "minimize". So the model is offered one tool per capability,
@@ -32,6 +32,9 @@ LLM_TOOL_NAMES: tuple[str, ...] = (
     "system.system_overview",
     "system.get_system_info",
     "system.window_control",
+    "system.power_control",
+    "system.radio_control",
+    "system.screenshot",
     "web.search",
     "browser.open",
     "browser.navigate",
@@ -76,6 +79,15 @@ LLM_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Manage open windows: list, find, focus, minimize, maximize, restore, snap left/right, or CLOSE an "
         "app or window (band karo, close, quit, exit). Give the app or window name as the target."
     ),
+    "system.power_control": (
+        "Lock the screen, sleep, hibernate, sign out, restart or shut down the PC, or cancel a pending "
+        "shutdown. Restart, shutdown and sign out always ask the user to confirm first."
+    ),
+    "system.radio_control": (
+        "Turn Wi-Fi or Bluetooth on or off, or check whether it is on. Turning one off asks the user to "
+        "confirm first."
+    ),
+    "system.screenshot": "Take a screenshot of the whole screen, saved as a PNG in Pictures/Screenshots.",
     "browser.navigate": (
         "Open a website in the browser from its URL. Use it for YouTube, Gmail, Google or any site the user "
         "asks to open, e.g. https://www.youtube.com."
@@ -110,6 +122,7 @@ LLM_HIDDEN_ARGS: dict[str, frozenset[str]] = {
             "force",
         }
     ),
+    "system.power_control": frozenset({"delay_seconds"}),
     "web.search": frozenset({"safe_search", "domain_restriction", "language", "region"}),
     "browser.open": frozenset({"session_id", "timeout_ms"}),
     "browser.navigate": frozenset({"session_id", "timeout_ms"}),

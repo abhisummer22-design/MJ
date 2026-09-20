@@ -180,6 +180,12 @@ class Settings(BaseSettings):
         description="Default timeout in milliseconds for browser operations",
     )
 
+    # Screenshots
+    SCREENSHOT_DIR: str | None = Field(
+        default=None,
+        description="Folder that screenshots are saved in. Leave empty for Pictures\\Screenshots.",
+    )
+
     @model_validator(mode="after")
     def isolate_test_database(self) -> "Settings":
         """Enforce in-memory database isolation when running in test environment."""
