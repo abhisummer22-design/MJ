@@ -397,3 +397,104 @@ async def test_memory_manager_process_and_context(db_session):
     assert len(context_mems) >= 1
     assert "Hinglish" in context_mems[0]["content"]
     assert context_mems[0]["category"] == "PREFERENCE"
+
+
+# ==========================================
+# 12. Explicit "remember ..." Requests, And Sentences That Are Not One
+# ==========================================
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_content"),
+    [
+        ("Remember this: mera naam Abhishek hai", "mera naam Abhishek hai"),
+        ("remember this, my dog's name is Bruno", "my dog's name is Bruno"),
+        ("Please remember that my dog's name is Bruno", "my dog's name is Bruno"),
+        ("MJ, remember this my locker code is 4321", "my locker code is 4321"),
+        ("Can you remember that my sister's birthday is in May", "my sister's birthday is in May"),
+        ("Remember my dog's name is Bruno", "my dog's name is Bruno"),
+        ("yaad rakho ki mera flight kal subah 6 baje hai", "mera flight kal subah 6 baje hai"),
+        ("Yaad rakhna: meri gadi ka number DL01AB1234 hai", "meri gadi ka number DL01AB1234 hai"),
+        ("ye yaad rakho mujhe subah 6 baje uthna hai", "mujhe subah 6 baje uthna hai"),
+        ("Note that the meeting is at 5pm", "the meeting is at 5pm"),
+    ],
+)
+def test_a_remember_request_keeps_the_fact_without_the_request(text, expected_content):
+    """'remember this: ...' and 'yaad rakho ...' used to leave the cue in the fact, or not count at all."""
+    candidate = MemoryExtractor().extract_candidate(text)
+
+    assert candidate is not None
+    assert candidate.category == MemoryCategory.FACT
+    assert candidate.content == expected_content
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Remember this", "Remember this.", "Please remember this!", "remember", "yaad rakho", "Yaad rakhna ki"],
+)
+def test_a_remember_request_with_nothing_after_it_keeps_nothing(text):
+    """A bare 'remember this.' used to be stored as the fact 'this.'."""
+    assert MemoryExtractor().extract_candidate(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mujhe notepad kholna hai",
+        "mujhe chai pasand hai",
+        "mujhe volume kam karna hai",
+        "I prefer tea",
+        "mera primary browser kya hai",
+        "kya mera primary browser Chrome hai?",
+        "what is my primary browser?",
+        "remember what I told you yesterday?",
+        "do you remember my name",
+        "Aaj mausam kaisa hai",
+    ],
+)
+def test_ordinary_sentences_and_questions_are_not_taken_for_memories(text):
+    """Every message goes through the extractor: 'mujhe <word>' used to become 'User prefers <word>.' (and
+    replace the real language preference), and a question about the browser used to become a new browser."""
+    assert MemoryExtractor().extract_candidate(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["mujhe Hindi mein baat karna pasand hai", "I prefer English", "Remember that I prefer Hinglish"],
+)
+def test_a_stated_language_preference_is_still_understood(text):
+    candidate = MemoryExtractor().extract_candidate(text)
+
+    assert candidate is not None
+    assert candidate.subject_key == "preferred_language"
+
+
+def test_favourite_and_primary_browser_share_one_slot_so_the_newer_one_replaces_the_older():
+    extractor = MemoryExtractor()
+
+    first = extractor.extract_candidate("Remember that mera favourite browser Chrome hai")
+    later = extractor.extract_candidate("ab mera favourite browser Edge hai")
+
+    assert first is not None
+    assert later is not None
+    assert first.subject_key == later.subject_key == "preferred_browser"
+    assert "Chrome" in first.content
+    assert "Edge" in later.content
+
+
+def test_a_remember_request_cannot_be_used_to_keep_a_credential():
+    candidate = MemoryExtractor().extract_candidate("Remember this: my password: hunter2xyz")
+
+    assert candidate is not None
+    is_allowed, reason = evaluate_memory_policy(candidate)
+    assert not is_allowed
+    assert reason == "REJECTED_SENSITIVE_CREDENTIALS"
+
+
+@pytest.mark.asyncio
+async def test_a_bare_remember_stores_nothing_and_says_so(db_session):
+    record, status = await MemoryManager().process_explicit_memory(text="Remember this.", db=db_session)
+
+    assert record is None
+    assert status == "NO_MEMORY_INTENT"
+    assert await MemoryService(db_session).list_memories() == []
