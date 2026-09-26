@@ -129,6 +129,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
             data-radius={orbitalConfig.radius}
             data-starfield={orbitalConfig.backgroundStarfield !== false ? "true" : "false"}
             data-interaction={orbitalConfig.interactionMode}
+            data-orb-style={orbStyle}
           >
             {/* The sphere is the decorative half of this screen; the readouts carry the
                 same state. If it cannot load - the chunk fails, or the machine has no

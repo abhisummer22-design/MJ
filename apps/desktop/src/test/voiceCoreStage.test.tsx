@@ -165,6 +165,19 @@ describe("dashboard orb switching", () => {
     expect(document.querySelector(".sphere-container")).toBeNull();
   });
 
+  it("tells the stage which orb it shows, so the state pill can move clear of the voice-core orb", async () => {
+    render(<DashboardPanel />);
+    const stage = screen.getByTestId("dashboard-stage");
+    expect(stage).toHaveAttribute("data-orb-style", "classic");
+
+    fireEvent.click(screen.getByTestId("orb-style-voice-core"));
+    await screen.findByTestId("mjvc-stub");
+    expect(stage).toHaveAttribute("data-orb-style", "voice-core");
+
+    fireEvent.click(screen.getByTestId("orb-style-classic"));
+    expect(stage).toHaveAttribute("data-orb-style", "classic");
+  });
+
   it("gives the orb the state MJ is really in", async () => {
     useDashboardOrbStore.setState({ style: "voice-core" });
     render(<DashboardPanel />);

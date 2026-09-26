@@ -327,6 +327,35 @@ Asked "latest gemini model konsa hai", MJ answered from what the model remembere
 DuckDuckGo returns to this machine: if the results come back empty, or only Wikipedia pages, the next step is a search
 backed by Google (Gemini's search grounding, which Live also supports next to function calling).
 
+### 4.8 Voice Core: chest arcs and a fixed 3D orb (written 2026-09-26, not yet seen)
+
+The Voice Core figure (`apps/desktop/src/components/mj/mj-core.mjs`, the dashboard's "Voice Core" orb style) had random
+"veins" on the chest and a flat 80-dot orb that the dashboard's state pill covered. Both were replaced, after the user
+drew what they wanted over screenshots of two mockups:
+
+- **Chest arcs.** `arcCount` (default 3) nested arcs per side leave the base of the neck, sweep out over the chest and
+  run down to the bottom, mirrored left and right. They are cubic curves built in `buildArcs` (rebuilt when `arcCount`,
+  `arcSpread`, `arcCurve` or the body's shape changes; they scale with the shoulder width). Along each runs an electric
+  streak: `arcLength` of the arc long (setting "Electric length", 0.05 to 1), brightest at its head, flowing toward the
+  head while MJ listens or thinks and out toward the tip while it speaks, and sliding off the end before it returns.
+  "Electric jitter" only wiggles the line. Like the old veins, the arcs grow in once the figure has formed and belong to
+  the glow layer, so at idle they are off unless "Glow when idle" is raised. `veinColor` (labelled "Chest arcs")
+  colours them.
+- **Orb.** One sphere of `orbDots` dots (a Fibonacci lattice) turning in 3D on the centre line at `orbHeight` (default
+  722, in scene units from the top of the 1280x800 scene; the scene is bottom-anchored, so 800 is the stage's bottom
+  edge). It stays in one place; "Float" lets it drift and come nearer and farther. It turns faster while thinking and
+  slower at idle, its size breathes with the voice level, and it fades out with the figure when MJ is offline. New
+  `orbColor`, also set by the themes.
+- **The state pill moved.** The pill and its caption ("THINKING", "Waiting on the model") are React
+  (`.dashboard-stage-status` in `DashboardPanel.tsx`), drawn above the canvas at the bottom centre, which is exactly
+  where the orb stands. With this orb style `mj-orb.css` moves them to the top centre, just under the orb's own header
+  (`top: 5rem`), keyed on a new `data-orb-style` attribute of the stage so it does not wait for the lazy chunk; the
+  classic sphere is unchanged. To undo it, delete that one rule and lower "Orb height" so the orb clears the pill.
+
+No automated test covers the drawing: jsdom has no canvas, and the dashboard tests replace the engine with a stub. Not
+run, so look at it on the PC (checklist section 26). The arcs' curve was fitted by eye to the user's red drawing; if it
+is off, "Curve", "Spread" and "Arcs per side" are the knobs, and the numbers live in `buildArcs`.
+
 ---
 
 ## 5. Things that will bite you

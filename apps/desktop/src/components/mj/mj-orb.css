@@ -54,6 +54,20 @@
 /* There is no offline styling here on purpose: when MJ is unavailable the engine itself scatters the
    particles into a cloud (see `dormant` in mj-core.mjs), and that is the look wanted for offline. */
 
+/* The orb stands at the bottom centre of the stage, exactly where the dashboard's state pill and its caption
+   sit, and the pill is drawn above the canvas, so it would cover the orb. With this orb the pill moves to the
+   top centre instead, just under the orb's own header (the "MJ" mark on the left, the status readouts on the
+   right). The classic sphere is untouched: the selector only matches while this orb style is chosen. It reads
+   the style from the stage's own attribute rather than looking for the orb's host, because the host only
+   appears once the lazy chunk has loaded, and the pill would first sit at the bottom and then jump. */
+.dashboard-stage[data-orb-style="voice-core"] .dashboard-stage-status {
+  position: absolute;
+  top: 5rem;
+  left: 0;
+  right: 0;
+  margin-bottom: 0;
+}
+
 /* The dashboard's state pill sits above the stage, so with the orb's settings panel open it would
    be drawn straight across the panel's buttons. Fade it out only while the panel is open; the
    orb's own status readout and the STATE card still carry the state. It stays in the DOM, so

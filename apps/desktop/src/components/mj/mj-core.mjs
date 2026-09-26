@@ -11,9 +11,14 @@
  * Changed for the MJ dashboard (this copy no longer matches the mj-voice-core package):
  *   - `dormant` (a mount option, and mj.setDormant(bool)): MJ is unavailable, so the idle phase scatters
  *     into particles. Awake, the idle phase now stands formed instead of scattered.
- *   - The glow layer (face core light, veins, wing lightning, sparkles and most of the bloom) is off while
+ *   - The glow layer (face core light, chest arcs, wing lightning, sparkles and most of the bloom) is off while
  *     awake and idle, and fades in for listening, thinking and speaking. `idleGlow` sets how much of it
  *     stays at idle (default 0). `idleScatter` now sets how scattered the dormant look is.
+ *   - The random chest veins are gone. The chest carries `arcCount` nested arcs per side instead: they leave
+ *     the neck, sweep out over the chest and run down to the bottom, mirrored left and right, with an electric
+ *     streak (`arcLength` of an arc long) running along each. The flat 80-dot orb is gone too: one sphere of
+ *     `orbDots` dots turns in 3D at the bottom centre (`orbHeight`) and stays put unless `orbFloat` is raised.
+ *     Both have their own sections in the settings panel. `veinColor` colours the arcs, `orbColor` the orb.
  */
 (function (root) {
   'use strict';
@@ -25,8 +30,12 @@
     lineGap: 6, fuzz: 1, wingH: 1, bolts: 1,
     // glow
     coreSize: 1, coreBright: 1, corePulse: 1, coreWhite: 1, boltGlow: 1, bloom: 1,
+    // chest arcs
+    arcCount: 3, arcSpread: 1, arcCurve: 0.6, arcLength: 0.35, arcJitter: 0.35, arcGlow: 1, arcSpeed: 1,
+    // orb
+    orbSize: 44, orbHeight: 722, orbSpin: 1, orbFloat: 0, orbGlow: 1, orbDots: 220,
     // color
-    bodyColor: '#3aa8ff', rimColor: '#d9f2ff', coreColor: '#ff9a2e', veinColor: '#ffb347',
+    bodyColor: '#3aa8ff', rimColor: '#d9f2ff', coreColor: '#ff9a2e', veinColor: '#ffb347', orbColor: '#d9f2ff',
     sparkColor: '#ffc266', boltColor: '#ff9a2e', wingColor: '#bfe6ff', bgColor: '#030814',
     // behavior + voice
     idleScatter: 1, idleGlow: 0, assembleSpeed: 1, sensitivity: 1.4
@@ -53,11 +62,27 @@
     { k: 'coreWhite', label: 'Hot white center', min: 0, max: 1.5, step: 0.05 },
     { k: 'boltGlow', label: 'Lightning glow', min: 0, max: 3, step: 0.1 },
     { k: 'bloom', label: 'Overall bloom', min: 0, max: 2, step: 0.05 },
+    { sec: 'CHEST ARCS' },
+    { k: 'arcCount', label: 'Arcs per side', min: 1, max: 8, step: 1 },
+    { k: 'arcSpread', label: 'Spread', min: 0.5, max: 1.2, step: 0.05 },
+    { k: 'arcCurve', label: 'Curve', min: 0, max: 1, step: 0.05 },
+    { k: 'arcLength', label: 'Electric length', min: 0.05, max: 1, step: 0.05 },
+    { k: 'arcJitter', label: 'Electric jitter', min: 0, max: 1, step: 0.05 },
+    { k: 'arcGlow', label: 'Arc glow (0 hides them)', min: 0, max: 2, step: 0.1 },
+    { k: 'arcSpeed', label: 'Pulse speed', min: 0, max: 3, step: 0.1 },
+    { sec: 'ORB' },
+    { k: 'orbSize', label: 'Orb size (0 hides it)', min: 0, max: 70, step: 1 },
+    { k: 'orbHeight', label: 'Orb height', min: 560, max: 780, step: 2 },
+    { k: 'orbSpin', label: 'Spin speed', min: 0, max: 3, step: 0.1 },
+    { k: 'orbFloat', label: 'Float (0 = stays put)', min: 0, max: 2, step: 0.1 },
+    { k: 'orbGlow', label: 'Orb glow', min: 0, max: 2, step: 0.1 },
+    { k: 'orbDots', label: 'Dot count', min: 60, max: 500, step: 10 },
     { sec: 'COLOR' },
     { k: 'bodyColor', label: 'Body glow', color: 1 },
     { k: 'rimColor', label: 'Outline', color: 1 },
     { k: 'coreColor', label: 'Face core', color: 1 },
-    { k: 'veinColor', label: 'Veins', color: 1 },
+    { k: 'veinColor', label: 'Chest arcs', color: 1 },
+    { k: 'orbColor', label: 'Orb', color: 1 },
     { k: 'wingColor', label: 'Wing ridges', color: 1 },
     { k: 'sparkColor', label: 'Sparkles', color: 1 },
     { k: 'boltColor', label: 'Wing lightning', color: 1 },
@@ -81,12 +106,18 @@
   };
   const THEMES = {
     Ice: {},
-    Ember: { bodyColor: '#ff6a3a', rimColor: '#ffe0c8', coreColor: '#ffd84a', veinColor: '#ffe9a0', wingColor: '#ffb08a', sparkColor: '#fff2a8', boltColor: '#ffe066', bgColor: '#120505' },
-    Jade: { bodyColor: '#2fd6b0', rimColor: '#d6fff4', coreColor: '#b6ff6a', veinColor: '#e3ff9e', wingColor: '#a6f5e2', sparkColor: '#f4ff9e', boltColor: '#d4ff6a', bgColor: '#021210' },
-    Violet: { bodyColor: '#9a6bff', rimColor: '#eadfff', coreColor: '#ff5ea8', veinColor: '#ffa6d6', wingColor: '#cdb8ff', sparkColor: '#ffc2e6', boltColor: '#ff7ac8', bgColor: '#08041a' }
+    Ember: { bodyColor: '#ff6a3a', rimColor: '#ffe0c8', coreColor: '#ffd84a', veinColor: '#ffe9a0', orbColor: '#ffe0c8', wingColor: '#ffb08a', sparkColor: '#fff2a8', boltColor: '#ffe066', bgColor: '#120505' },
+    Jade: { bodyColor: '#2fd6b0', rimColor: '#d6fff4', coreColor: '#b6ff6a', veinColor: '#e3ff9e', orbColor: '#d6fff4', wingColor: '#a6f5e2', sparkColor: '#f4ff9e', boltColor: '#d4ff6a', bgColor: '#021210' },
+    Violet: { bodyColor: '#9a6bff', rimColor: '#eadfff', coreColor: '#ff5ea8', veinColor: '#ffa6d6', orbColor: '#eadfff', wingColor: '#cdb8ff', sparkColor: '#ffc2e6', boltColor: '#ff7ac8', bgColor: '#08041a' }
   };
   const PHASES = ['idle', 'listening', 'thinking', 'speaking'];
   const LABELS = { idle: 'STANDBY', listening: 'LISTENING', thinking: 'THINKING', speaking: 'SPEAKING' };
+  // Chest arcs: points per arc (ARC_SEGS + 1), and how much of an arc's brightness is kept toward its tip
+  // (each row is a stretch of the arc, from and to as fractions of its length, and the brightness factor).
+  const ARC_SEGS = 60;
+  const ARC_FADE = [[0, 0.55, 1], [0.55, 0.82, 0.65], [0.82, 1, 0.35]];
+  // How fast the orb turns in each phase (1 = the "Spin speed" setting as it stands).
+  const ORB_SPIN = { idle: 0.35, listening: 0.9, thinking: 2.2, speaking: 1.3 };
 
   function cleanCfg(data) {
     const next = {};
@@ -126,6 +157,10 @@
       this.autoQ = !opts.quality || opts.quality === 'auto';
       this.cost = 4; this.qTimer = 0;
       this.po = 0; this.poT = 0;
+      // Chest arcs (built lazily from their own settings) and the orb. `ap`, `orbYaw`, `orbSpin` and `orbLvl` are
+      // accumulated or eased frame by frame, never taken from the clock, so a change of speed or phase cannot jump.
+      this.arcs = []; this.arcKey = ''; this.ap = 0;
+      this.orbPts = null; this.orbN = 0; this.orbYaw = 0; this.orbSpin = ORB_SPIN.idle; this.orbLvl = 0.55;
       this.listeners = {};
       this.needsBuild = true; this.visible = true; this.running = false;
     }
@@ -254,27 +289,157 @@
       }
       this.wing = wing; this.ridges = ridges;
 
-      const fil = [];
-      const grow = (x, y, a, n, branchy) => {
-        const pts = [[x, y]];
-        for (let i = 0; i < n; i++) {
-          a += (R() - 0.5) * 0.45 + (x < CX ? 0.015 : -0.015);
-          a = Math.max(0.25, Math.min(Math.PI - 0.25, a));
-          x += Math.cos(a) * 6; y += Math.sin(a) * 6;
-          if (y > H + 5 || Math.abs(x - CX) > halfW(y) * 0.92) break;
-          pts.push([x, y]);
-          if (branchy && R() < 0.06) grow(x, y, a + (R() < 0.5 ? -0.7 : 0.7), 10 + (R() * 15 | 0), false);
-        }
-        if (pts.length > 3) fil.push({ pts, off: R() });
-      };
-      const fy = HY + RY * 0.74;
-      for (let k = 0; k < 9; k++) grow(CX + (R() - 0.5) * Math.min(30, NW * 0.6), fy + R() * 20, Math.PI / 2 + (R() - 0.5) * 0.9, 45 + (R() * 50 | 0), true);
-      this.fil = fil;
-
-      const orb = []; const oy = Math.min(H - 30, shY + 286);
-      for (let i = 0; i < 80; i++) { const a = R() * 6.283, r = Math.pow(R(), 0.7) * 20; orb.push(Object.assign({ x: CX + Math.cos(a) * r * 0.8, y: oy + Math.sin(a) * r * 1.2 }, scat(0.6 + R() * 0.3))); }
-      this.orb = orb;
+      // The chest arcs and the orb are not built here: they follow their own settings and are built when first drawn
+      // (buildArcs, buildOrb). Clearing the key only makes the arcs pick up the body's new shape.
+      this.arcKey = '';
       this.needsBuild = false;
+    }
+
+    // ---- chest arcs: nested arches that leave the neck, sweep out over the chest and run down to the bottom.
+    // Kept for the right-hand side only (x is an offset from the centre line, y is a scene y); the left-hand side is
+    // drawn as its mirror image. The body's shape decides where they start and how wide they get.
+    buildArcs(key) {
+      const C = this.cfg, G = this.G;
+      const n = Math.max(1, Math.min(8, Math.round(C.arcCount)));
+      const cu = clamp01(C.arcCurve), spread = Math.max(0.3, Math.min(1.3, C.arcSpread));
+      const SW = Math.max(C.shoulderW, C.neckW + 20);
+      const top = G.shY - 22, bottom = G.H - 50;
+      const arcs = [];
+      for (let i = 0; i < n; i++) {
+        const u = n === 1 ? 0 : i / (n - 1); // 0 = the outermost arc, 1 = the innermost
+        const x0 = 3 + 6 * u, y0 = top + 45 * u;
+        const xe = 0.844 * SW * spread * (1 - 0.52 * u), ye = Math.max(y0 + 40, bottom - 95 * u * u);
+        const dx = xe - x0, dy = ye - y0;
+        // A cubic whose two inner control points move from the straight line (curve 0) toward an S: a steep start,
+        // a sweep outward, then a vertical run down at the end.
+        const c1x = x0 + dx / 3 - 0.225 * xe * cu, c1y = y0 + dy / 3 + 0.111 * dy * cu;
+        const c2x = x0 + 2 * dx / 3 + 0.555 * xe * cu, c2y = y0 + 2 * dy / 3 - 0.278 * dy * cu;
+        const px = new Float32Array(ARC_SEGS + 1), py = new Float32Array(ARC_SEGS + 1);
+        const tx = new Float32Array(ARC_SEGS + 1), ty = new Float32Array(ARC_SEGS + 1), env = new Float32Array(ARC_SEGS + 1);
+        for (let k = 0; k <= ARC_SEGS; k++) {
+          const s = k / ARC_SEGS, m = 1 - s;
+          const b0 = m * m * m, b1 = 3 * m * m * s, b2 = 3 * m * s * s, b3 = s * s * s;
+          px[k] = b0 * x0 + b1 * c1x + b2 * c2x + b3 * xe; py[k] = b0 * y0 + b1 * c1y + b2 * c2y + b3 * ye;
+          env[k] = Math.sin(Math.PI * s); // the jitter is pinned at both ends of an arc
+        }
+        for (let k = 0; k <= ARC_SEGS; k++) {
+          const lo = Math.max(0, k - 1), hi = Math.min(ARC_SEGS, k + 1);
+          const vx = px[hi] - px[lo], vy = py[hi] - py[lo], l = Math.hypot(vx, vy) || 1;
+          tx[k] = vx / l; ty[k] = vy / l;
+        }
+        arcs.push({ u, seed: i * 1.7 + 0.3, px, py, tx, ty, env, xy: [new Float32Array(2 * (ARC_SEGS + 1)), new Float32Array(2 * (ARC_SEGS + 1))] });
+      }
+      this.arcs = arcs; this.arcKey = key;
+    }
+
+    // Draws the arcs and, on each, an electric streak: `arcLength` of the arc long, brightest at its head, running
+    // toward the head while MJ listens or thinks and out toward the tip while it speaks, and sliding off the end
+    // before it comes round again. `vA` is how far the arcs have grown (0..1), `vG` how visible they are.
+    drawArcs(ctx, t, dt, E, phase, vA, vG) {
+      const C = this.cfg, CX = this.G.CX, N = ARC_SEGS;
+      const key = C.arcCount + '|' + C.arcSpread + '|' + C.arcCurve;
+      if (key !== this.arcKey) this.buildArcs(key);
+      const grown = Math.floor(N * vA + 1e-6); if (grown < 3) return; // (the epsilon: (1 - 0.55) / 0.45 is a hair under 1)
+      const len = Math.max(0.05, Math.min(1, C.arcLength)), amp = Math.max(0, C.arcJitter) * (0.6 + E * 1.2);
+      const dir = phase === 'speaking' ? 1 : -1, cyc = 1 + len;
+      // The streak positions below repeat every `cyc`, so keeping `ap` under it changes nothing but stops it growing.
+      this.ap = (this.ap + dt * (0.1 + 0.55 * E) * Math.max(0, C.arcSpeed) * (phase === 'thinking' ? 1.6 : 1)) % cyc;
+      const base = [new Path2D(), new Path2D(), new Path2D()];
+      const sg = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], sw = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const h1 = new Path2D(), h2 = new Path2D(), h3 = new Path2D();
+      for (let s = 0; s < 2; s++) {
+        const side = s ? 1 : -1;
+        for (const a of this.arcs) {
+          const xy = a.xy[s];
+          for (let k = 0; k <= N; k++) {
+            const j = (Math.sin(k * 1.1 + t * 9 + a.seed * 7 + (s ? 0 : 1.7)) * 3.4 + Math.sin(k * 0.45 - t * 6 + a.seed) * 2.4) * amp * a.env[k];
+            xy[2 * k] = CX + side * (a.px[k] - a.ty[k] * j); xy[2 * k + 1] = a.py[k] + a.tx[k] * j;
+          }
+          // the arc itself, dimmer toward its tip
+          for (let f = 0; f < 3; f++) {
+            const i0 = Math.floor(ARC_FADE[f][0] * N), i1 = Math.min(Math.floor(ARC_FADE[f][1] * N), grown);
+            if (i1 <= i0) continue;
+            base[f].moveTo(xy[2 * i0], xy[2 * i0 + 1]);
+            for (let k = i0 + 1; k <= i1; k++) base[f].lineTo(xy[2 * k], xy[2 * k + 1]);
+          }
+          // the streak: its travel `tr` runs from 0 to 1 + len, so it slides off the tip completely before it returns
+          const tr = (((this.ap + (a.u * 0.37 + (s ? 0 : 0.5)) * cyc) % cyc) + cyc) % cyc;
+          const lo = Math.max(0, dir > 0 ? tr - len : 1 - tr), hi = Math.min(vA, dir > 0 ? tr : 1 - tr + len);
+          const ia = Math.round(lo * N), ib = Math.min(grown, Math.round(hi * N));
+          if (ib - ia < 1) continue;
+          const q = Math.min(4, ib - ia);
+          for (let c = 0; c < q; c++) {
+            const i0 = ia + Math.round((ib - ia) * c / q), i1 = ia + Math.round((ib - ia) * (c + 1) / q);
+            if (i1 <= i0) continue;
+            const cls = Math.min(3, Math.ceil((dir > 0 ? (c + 1) / q : (q - c) / q) * 4) - 1); // brighter toward the head
+            sg[cls].moveTo(xy[2 * i0], xy[2 * i0 + 1]); sw[cls].moveTo(xy[2 * i0], xy[2 * i0 + 1]);
+            for (let k = i0 + 1; k <= i1; k++) { sg[cls].lineTo(xy[2 * k], xy[2 * k + 1]); sw[cls].lineTo(xy[2 * k], xy[2 * k + 1]); }
+          }
+          const hd = dir > 0 ? tr : 1 - tr; // the head, unless it is off the arc
+          if (hd >= 0 && hd <= vA) {
+            const ih = Math.min(grown, Math.round(hd * N)), hx = xy[2 * ih], hy = xy[2 * ih + 1];
+            h1.moveTo(hx + 9, hy); h1.arc(hx, hy, 9, 0, 6.2832);
+            h2.moveTo(hx + 4.5, hy); h2.arc(hx, hy, 4.5, 0, 6.2832);
+            h3.moveTo(hx + 1.8, hy); h3.arc(hx, hy, 1.8, 0, 6.2832);
+          }
+        }
+      }
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = C.veinColor;
+      for (let f = 0; f < 3; f++) {
+        const fade = ARC_FADE[f][2];
+        ctx.globalAlpha = Math.min(1, (0.1 + E * 0.15) * vG * fade); ctx.lineWidth = 6; ctx.stroke(base[f]);
+        ctx.globalAlpha = Math.min(1, (0.3 + E * 0.3) * vG * fade); ctx.lineWidth = 1.3; ctx.stroke(base[f]);
+      }
+      for (let c = 0; c < 4; c++) {
+        const f = (c + 1) / 4;
+        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = Math.min(1, 0.75 * vG * f); ctx.lineWidth = 3.2; ctx.stroke(sg[c]);
+        ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = Math.min(1, 0.85 * vG * f); ctx.lineWidth = 1.3; ctx.stroke(sw[c]);
+      }
+      ctx.fillStyle = C.veinColor; ctx.globalAlpha = Math.min(1, 0.22 * vG); ctx.fill(h1);
+      ctx.globalAlpha = Math.min(1, 0.45 * vG); ctx.fill(h2);
+      ctx.fillStyle = '#ffffff'; ctx.globalAlpha = Math.min(1, 0.95 * vG); ctx.fill(h3);
+    }
+
+    // ---- orb: one sphere of dots (a Fibonacci lattice, so they sit evenly), turning in 3D. It stays where
+    // `orbHeight` puts it, at the centre line, and only floats about when `orbFloat` is raised.
+    buildOrb(n) {
+      const pts = new Float32Array(3 * n), ga = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < n; i++) {
+        const y = 1 - (i + 0.5) / n * 2, r = Math.sqrt(Math.max(0, 1 - y * y)), a = i * ga;
+        pts[3 * i] = Math.cos(a) * r; pts[3 * i + 1] = y; pts[3 * i + 2] = Math.sin(a) * r;
+      }
+      this.orbPts = pts; this.orbN = n;
+    }
+
+    drawOrb(ctx, t, dt, E, A, phase, st, sz) {
+      const C = this.cfg, CX = this.G.CX;
+      const size = Math.max(0, Math.min(80, C.orbSize)), oA = clamp01((A - 0.3) / 0.7); // it appears as the figure forms
+      if (size < 1 || oA < 0.01) return;
+      const n = Math.max(24, Math.min(800, Math.round(C.orbDots)));
+      if (n !== this.orbN) this.buildOrb(n);
+      this.orbSpin = ease(this.orbSpin, ORB_SPIN[phase] || ORB_SPIN.idle, 3, dt);
+      this.orbLvl = ease(this.orbLvl, phase === 'idle' ? 0.55 : 1, 4, dt);
+      this.orbYaw = (this.orbYaw + dt * 0.5 * Math.max(0, C.orbSpin) * this.orbSpin) % 6.2832;
+      const fl = Math.max(0, Math.min(2, C.orbFloat));
+      const dz = Math.max(-1, Math.min(1, Math.sin(t * 0.5 + 2.1) * fl)), g = 1 / (1 - dz * 0.32); // nearer is bigger
+      const cx = CX + Math.sin(t * 0.6) * 30 * fl, cy = C.orbHeight + Math.sin(t * 0.9 + 1.3) * 10 * fl;
+      const R = size * (1 + E * 0.3) * g * (0.6 + 0.4 * oA), lvl = this.orbLvl * oA, pitch = 0.5 + 0.22 * Math.sin(t * 0.37);
+      const cosY = Math.cos(this.orbYaw), sinY = Math.sin(this.orbYaw), cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+      const hg = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 2.4);
+      hg.addColorStop(0, rgba(C.orbColor, 0.32 * C.orbGlow * lvl)); hg.addColorStop(1, rgba(C.orbColor, 0));
+      ctx.globalAlpha = 1; ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(cx, cy, R * 2.4, 0, 6.2832); ctx.fill();
+      // dots are grouped by depth (four brightness steps), so the nearer ones read brighter and larger
+      const bins = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], pts = this.orbPts;
+      const dot = 2.2 * Math.sqrt(220 / n) * sz * Math.sqrt(g);
+      for (let i = 0; i < n; i += st) {
+        const x = pts[3 * i], y = pts[3 * i + 1], z = pts[3 * i + 2];
+        const x1 = x * cosY + z * sinY, z1 = -x * sinY + z * cosY;
+        const y2 = y * cosP - z1 * sinP, z2 = y * sinP + z1 * cosP;
+        const p = 1 / (1 - z2 * 0.28), zn = z2 * 0.5 + 0.5, s = dot * (0.8 + 0.9 * zn) * p;
+        bins[Math.max(0, Math.min(3, Math.floor(zn * 4)))].rect(cx + x1 * R * p - s / 2, cy + y2 * R * p - s / 2, s, s);
+      }
+      ctx.fillStyle = C.orbColor;
+      for (let b = 0; b < 4; b++) { ctx.globalAlpha = Math.min(1, (0.22 + 0.2 * b + 0.15 * E) * lvl); ctx.fill(bins[b]); }
     }
 
     // ---- sizing
@@ -493,32 +658,13 @@
       ctx.globalAlpha = 0.85; ctx.fillStyle = C.rimColor; ctx.fill(fp[0]);
       ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright) * glow; ctx.fillStyle = C.coreColor; ctx.fill(fp[3]);
 
-      // ---- veins (grow in once the figure has formed)
+      // ---- chest arcs (they grow in once the figure has formed)
       const vA = clamp01((A - 0.55) / 0.45);
-      const vG = vA * glow; // how visible, as opposed to vA, how far they have grown
-      if (vG > 0.005) {
-        const vis = (f) => Math.floor((f.pts.length - 1) * vA);
-        const base = new Path2D();
-        for (const f of this.fil) { const m = vis(f); if (m < 1) continue; base.moveTo(f.pts[0][0], f.pts[0][1]); for (let i = 1; i <= m; i++) base.lineTo(f.pts[i][0], f.pts[i][1]); }
-        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        ctx.globalAlpha = (0.22 + E * 0.35) * vG; ctx.strokeStyle = C.veinColor; ctx.lineWidth = 1.1; ctx.stroke(base);
-        const speed = 0.12 + E * 0.9; const pulses = th > 0.5 ? 2 : 1;
-        const pulse = new Path2D();
-        for (const f of this.fil) {
-          const n = vis(f) + 1; if (n < 3) continue;
-          for (let q = 0; q < pulses; q++) {
-            const pos = ((t * speed * 0.6 + f.off + q / pulses) % 1) * (n - 1);
-            const a = Math.max(0, Math.floor(pos - 7)), b = Math.floor(pos);
-            if (b - a < 1) continue;
-            pulse.moveTo(f.pts[a][0], f.pts[a][1]); for (let i = a + 1; i <= b; i++) pulse.lineTo(f.pts[i][0], f.pts[i][1]);
-          }
-        }
-        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = 0.6 * vG; ctx.lineWidth = 2.2; ctx.stroke(pulse);
-        ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = 0.5 * vG; ctx.lineWidth = 1.2; ctx.stroke(pulse);
-      }
+      const vG = vA * glow * C.arcGlow; // how visible, as opposed to vA, how far they have grown
+      if (vG > 0.005) this.drawArcs(ctx, t, dt, E, phase, vA, vG);
 
-      const op = new Path2D(); for (const o of this.orb) { M(o, o.x, o.y); op.rect(mx, my, ps, ps); }
-      ctx.globalAlpha = clamp01(0.55 + 0.35 * Math.sin(t * 2) + E * 0.2); ctx.fillStyle = C.rimColor; ctx.fill(op);
+      // ---- orb: one sphere of dots at the bottom centre, turning in 3D
+      this.drawOrb(ctx, t, dt, E, A, phase, st, sz);
 
       // ---- thinking rings + inner spiral
       if (th > 0.02) {

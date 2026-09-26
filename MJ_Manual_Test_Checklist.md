@@ -216,6 +216,19 @@ Do these on a PC where you can afford to lose the session, and save your work fi
 - [ ] Lock the screen, wait, then `screenshot lo` from another device or voice → MJ should warn that the picture is one flat colour
 - **Caveat:** the picture is only saved on the PC; it is never sent to the AI model.
 
+## 26. Voice Core orb style: chest arcs, the 3D orb and their settings
+
+Switch the header's orb style to **Voice Core** (the classic sphere does not change). Written on 2026-09-26 from mockups and not run yet, so judge the look by eye and try the sliders before calling anything wrong.
+
+- [ ] Ask something slow so MJ is **thinking**: three arcs per side leave the base of the neck, sweep out over the chest and run down to the bottom, mirrored, with a bright electric streak travelling up each toward the head. The old random jagged veins are gone
+- [ ] While MJ **speaks** the streaks flow the other way (out and down). At **idle** the arcs are off, like the rest of the glow
+- [ ] One sphere of dots sits at the bottom centre and turns in place (faster while thinking, slower at idle). It does not wander
+- [ ] The state pill and its caption now sit at the top centre under the "MJ" mark, and nothing covers the orb. Open the gear panel: the pill fades out while it is open
+- [ ] Gear panel: new **CHEST ARCS** and **ORB** sections and an **Orb** color row. **Electric length** at its lowest gives a short spark and at 1 the whole arc lights up. **Arcs per side**, **Spread**, **Curve**, **Electric jitter**, **Arc glow** (0 hides the arcs) and **Pulse speed** each visibly do what they say
+- [ ] **Orb size** 0 hides the orb. **Orb height** moves it up and down the centre line. **Float** above 0 lets it drift and come nearer and farther. **Spin speed**, **Orb glow** and **Dot count** work
+- [ ] **Save**, close and reopen the app: the new settings are remembered. **Reset** brings the defaults back. Try the themes (Ember, Jade, Violet) and the shape presets (Slim, Broad): the arcs and the orb follow
+- [ ] Stop the engine: the figure scatters into particles and the arcs and the orb fade away with it. Start it again and they come back
+
 ---
 
 **How to report a bug you find:** command you typed → what MJ said/did → what you expected. That's enough for me to reproduce and fix.
