@@ -44,6 +44,7 @@ from mj.agent.llm_tools import (
     resolve_llm_tool_name,
 )
 from mj.agent.models import AgentResult, AgentState, AgentStatus
+from mj.agent.outcome_text import outcome_text
 from mj.agent.planner import MAX_PLAN_STEPS, PlannedStep
 from mj.ai.base import (
     AIProvider,
@@ -78,10 +79,15 @@ You can act on the user's Windows PC by calling the functions provided. Rules:
 - When the user asks you to do something on the PC or wants live information about it (open an app or \
 folder, volume, brightness, files, windows, processes, CPU or RAM, web search), call the matching function. \
 Never answer such a request from memory, and never say it is done without calling the function.
+- Anything that can change or may be newer than your training - the latest or newest model, version or \
+release, news, prices, scores, weather, "who is the current ..." - and any fact you are not sure of: call \
+web__search first, then answer in one or two sentences from what it found and say which site it came from. \
+Never answer these from memory.
 - Use the user's own words for names and values (app, file, folder, numbers). Do not invent paths or values. \
 If a needed detail is missing or unclear, ask one short question instead of calling.
 - Call one function per action. Call several in one turn only when the user asked for several separate things.
-- Greetings, opinions, explanations and general knowledge need no function: just answer.
+- Greetings, opinions, explanations and settled general knowledge (things that do not change) need no \
+function: just answer.
 - If no provided function can do what was asked (for example sending email, installing software or \
 changing Windows settings), say plainly that MJ cannot do that yet. Do not use a different function to \
 approximate it.
@@ -97,8 +103,9 @@ reply that says something was done does not mean it is still true, and is never 
 - Only calling a function makes an action happen. Saying it in words does not."""
 
 TURN_REMINDER = (
-    "\n\n[MJ note: if this asks for an action on the PC or for live information about it, call the function "
-    "now. Do not say anything was done, or give a value, unless a function you called in this turn produced it. "
+    "\n\n[MJ note: if this asks for an action on the PC, for live information about it, or for anything recent "
+    "or changing (latest, news, price, score, weather), call the function now. Do not say anything was done, or "
+    "give a value, unless a function you called in this turn produced it. "
     "Do not ask 'are you sure?' or whether to proceed, in any language: call the function, and the app itself "
     "asks the user if that is needed. If an earlier reply asked such a question, that was a mistake: do not "
     "repeat it.]"
@@ -707,7 +714,7 @@ class LLMTurnRunner:
             if outcome is None:
                 lines.append(f"{head} -> NOT RUN")
             elif outcome.success:
-                lines.append(f"{head} -> SUCCESS: {_compact(outcome.data, MAX_RESULT_CHARS)}")
+                lines.append(f"{head} -> SUCCESS: {outcome_text(call.tool_name, outcome.data, MAX_RESULT_CHARS)}")
             else:
                 message = outcome.error.message if outcome.error else "it failed"
                 lines.append(f"{head} -> FAILED: {message}")

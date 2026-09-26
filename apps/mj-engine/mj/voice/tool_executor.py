@@ -15,10 +15,29 @@ from typing import Any
 
 from mj.agent.controller import get_default_agent_controller
 from mj.agent.models import AgentResult, AgentState, AgentStatus
+from mj.agent.outcome_text import outcome_text
 from mj.domain.task import Task, TaskStep
 from mj.domain.tool import ToolCall
 from mj.execution.models import ExecutionContext
 from mj.voice.tool_bridge import gemini_name_to_mj
+
+MAX_OUTCOME_CHARS = 1500
+"""How much of what a tool reported is handed back to Live; the same budget text chat gives its model."""
+
+
+def outcome_of(task: Task) -> str:
+    """What the task's tools reported, for the model to speak from; empty when they reported nothing.
+
+    Live is only told that a step finished unless it is given this, so a search or a reading of the CPU could be
+    run but never spoken about. Web addresses are left out: nobody wants them read out loud.
+    """
+    parts: list[str] = []
+    for step in task.steps:
+        call, outcome = step.tool_call, step.tool_result
+        if call is None or outcome is None or not outcome.success or outcome.data in (None, {}, []):
+            continue
+        parts.append(outcome_text(call.tool_name, outcome.data, MAX_OUTCOME_CHARS, include_urls=False))
+    return "\n".join(parts)
 
 
 async def execute_voice_tool_call(
@@ -69,4 +88,8 @@ async def execute_voice_tool_call(
         task_id=task_id,
     )
 
-    return await controller.loop.run_task(task, state, exec_context)
+    result = await controller.loop.run_task(task, state, exec_context)
+    outcome = outcome_of(task)
+    if outcome:
+        result.metadata["outcome"] = outcome
+    return result

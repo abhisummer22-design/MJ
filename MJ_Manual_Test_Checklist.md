@@ -102,6 +102,9 @@ Based on everything actually implemented and registered right now, including AI 
 - [ ] `latest news about <topic>` → same, quick answer only
 - [ ] `browser mein cricket score search karo` (explicitly says "browser") → **should** open a visible browser and search there (uses `browser.search`)
 - [ ] Should return real search results in both cases, not fabricated ones
+- [ ] **Fresh facts (text chat):** `latest gemini model konsa hai` → MJ searches quietly (no browser window) and answers with the model name and which site it came from, not from memory. Same for `aaj bitcoin ka price kya hai` and `delhi me aaj mausam kaisa hai`
+- [ ] **Settled facts (text chat):** `france ki capital kya hai`, `python me list kaise banate hain` → answered straight away, no search
+- [ ] **Fresh facts (voice):** say `latest gemini model konsa hai` → MJ speaks the answer from the search (never silence), and does not read web addresses out. If it stays silent, `VOICE_TOOL_CALL` and `VOICE_TOOL_RESULT` in `logs/session.log` show whether `web.search` was called and whether it found anything
 
 ## 13. Browser Control (`browser.*`)
 

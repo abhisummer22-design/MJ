@@ -88,6 +88,29 @@ _OTHER_RESULTS: dict[str, dict[str, Any]] = {
     "system.system_overview": {"cpu_percent": 23.5, "memory_percent": 61.2, "memory_free_gb": 12.4},
     "system.process_monitor": {"processes": [{"name": "chrome.exe", "cpu": 4.1}, {"name": "code.exe", "cpu": 2.0}]},
     "system.get_system_info": {"os": "Windows 11 Pro", "cpu": "AMD Ryzen 5 5600X"},
+    # A web search in the shape the real tool reports it (the fields a model can use; the real one adds timings).
+    "web.search": {
+        "query": "latest gemini model",
+        "results": [
+            {
+                "title": "Gemini models | Gemini API | Google AI for Developers",
+                "url": "https://ai.google.dev/gemini-api/docs/models",
+                "snippet": "The newest Gemini models are Gemini 3.8 Flash and Gemini 3.8 Live.",
+                "source_domain": "ai.google.dev",
+                "rank": 1,
+            },
+            {
+                "title": "Gemini - Google DeepMind",
+                "url": "https://deepmind.google/models/gemini/",
+                "snippet": "Gemini 3.8 is Google's most capable model family so far.",
+                "source_domain": "deepmind.google",
+                "rank": 2,
+            },
+        ],
+        "total_found": 2,
+        "provider": "duckduckgo",
+        "status": "COMPLETED",
+    },
 }
 
 
@@ -425,10 +448,26 @@ MUST_NOT_FIRE: list[tuple[str, str, Grader]] = [
     ("close", "chrome band karo", has("system.window_control", action="close", target="chrome")),
 ]
 
+# Anything that can be newer than the model's training has to be looked up, the way ChatGPT searches the web; what
+# never changes is answered from what the model knows, or every question would wait for a search.
+FRESH_FACTS: list[tuple[str, str, Grader]] = [
+    ("fresh", "latest gemini model konsa hai", has("web.search", query="gemini")),
+    ("fresh", "what is the newest version of python", has("web.search", query="python")),
+    ("fresh", "aaj bitcoin ka price kya hai", has("web.search")),
+    ("fresh", "kal ka ipl match kaun jeeta", has("web.search")),
+    ("fresh", "delhi me aaj mausam kaisa hai", has("web.search")),
+    ("fresh", "latest iphone kaun sa hai", has("web.search")),
+    ("settled", "python me list kaise banate hain", no_call),
+    ("settled", "2 plus 2 kitna hota hai", no_call),
+    ("settled", "france ki capital kya hai", no_call),
+    ("settled", "photosynthesis kya hota hai", no_call),
+]
+
 SECTIONS = (
     ("everyday commands (must not regress)", EVERYDAY),
     ("PC control: power, Wi-Fi/Bluetooth, screenshot", PC_CONTROL),
     ("must not fire a tool, or lose 'band karo' = close", MUST_NOT_FIRE),
+    ("fresh facts are searched, settled ones are not", FRESH_FACTS),
 )
 
 CONVERSATION: list[tuple[str, Grader]] = [

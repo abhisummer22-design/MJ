@@ -40,8 +40,8 @@ from mj.ai.base import (
 from mj.core.config import Settings
 from mj.core.errors import AIEndpointUnreachableException, AIRequestException, AIToolsUnsupportedException
 from mj.domain.enums import RiskLevel, TaskStepStatus
-from mj.domain.task import Task
-from mj.domain.tool import ToolResult
+from mj.domain.task import Task, TaskStep
+from mj.domain.tool import ToolCall, ToolResult
 from mj.execution import ExecutionContext, register_execution_listener, unregister_execution_listener
 from mj.security.models import SideEffectType
 from mj.tools.base import BaseTool
@@ -449,6 +449,52 @@ async def test_a_call_runs_and_the_model_then_words_the_real_outcome():
     assert REPORT_HEADER in reported and "system.volume_control" in reported and "SUCCESS" in reported
     assert TURN_REMINDER not in reported  # it would contradict 'reply now'
     assert harness.event_types()[0] == "AGENT_STARTED"
+
+
+def _search_task(data: dict[str, Any]) -> Task:
+    """A finished task whose one step was a web search that reported `data`."""
+    call_ = ToolCall(
+        call_id="c1", tool_name="web.search", arguments={"query": "latest gemini model"}, task_id="t1", step_id="s1"
+    )
+    result = ToolResult(call_id="c1", tool_name="web.search", success=True, data=data)
+    step = TaskStep(
+        step_id="s1", task_id="t1", sequence=0, description="web search", tool_call=call_, tool_result=result
+    )
+    return Task(task_id="t1", user_request="latest gemini model konsa hai", session_id="s1", conversation_id=None, steps=[step])
+
+
+def test_a_web_search_reaches_the_model_as_results_it_can_answer_from():
+    data = {
+        "query": "latest gemini model",
+        "results": [
+            {
+                "title": "Gemini models",
+                "url": "https://ai.google.dev/gemini-api/docs/models",
+                "snippet": "The newest Gemini models are Gemini 3.8 Flash and Gemini 3.8 Live.",
+                "source_domain": "ai.google.dev",
+                "rank": 1,
+                "score": 1.3,
+                "retrieved_at": "2026-09-26T10:00:00Z",
+            }
+        ],
+        "total_found": 1,
+        "provider": "duckduckgo",
+        "execution_time_ms": 812.5,
+        "status": "COMPLETED",
+    }
+
+    report = LLMTurnRunner.build_report(_search_task(data), None, [])
+
+    assert "web.search" in report and "SUCCESS" in report
+    assert "Gemini 3.8 Flash" in report and "ai.google.dev" in report
+    assert "retrieved_at" not in report and "execution_time_ms" not in report  # nothing a model can answer from
+
+
+def test_the_guidance_sends_what_can_be_newer_than_the_models_training_to_a_search():
+    assert "web__search" in TOOL_USE_GUIDANCE
+    assert "latest" in TOOL_USE_GUIDANCE and "Never answer these from memory" in TOOL_USE_GUIDANCE
+    assert "settled general knowledge" in TOOL_USE_GUIDANCE  # so that it does not mean a search for everything
+    assert "recent or changing" in TURN_REMINDER
 
 
 @pytest.mark.asyncio

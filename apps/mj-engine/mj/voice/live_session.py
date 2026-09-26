@@ -53,7 +53,10 @@ SPEECH_PEAK_THRESHOLD = 500
 SYSTEM_INSTRUCTION = (
     "Tum MJ ho, ek Hindi-English mix bolne wali Windows PC assistant. Chhote, natural "
     "jawab do - list ya markdown mat bolo. PC pe kuch karna ho to diya gaya tool use karo. "
-    "Apna naam hamesha MJ hi batao, kisi aur company ya model ka naam mat lo."
+    "Latest, naya, aaj, news, price, score jaisi badalne wali jaankari ya jo pakka na pata ho, uske liye "
+    "pehle web__search chalao aur uske result se jawab do. "
+    "Apna naam hamesha MJ hi batao, khud ko kisi aur company ya model ka mat batao; duniya ki jaankari "
+    "mein doosre models ke naam lena theek hai."
 )
 
 # Unlike text chat's build_chat_messages(), Live's system_instruction is fixed for the
@@ -103,6 +106,17 @@ def _format_language_block(language: ReplyLanguage) -> str:
 def _tool_result_payload(result: Any) -> dict[str, Any]:
     """Translate an AgentResult into the plain dict Live expects as a function response."""
     if result.status == AgentStatus.COMPLETED:
+        outcome = (getattr(result, "metadata", None) or {}).get("outcome")
+        if outcome:
+            # Without this Live only hears that a step finished, so it cannot say what a search or a reading found.
+            return {
+                "status": "success",
+                "detail": (
+                    "Done. Tell the user briefly what happened, and give any information they asked for "
+                    "from result."
+                ),
+                "result": outcome,
+            }
         return {"status": "success", "detail": result.summary}
     if result.status == AgentStatus.WAITING_CONFIRMATION:
         return {

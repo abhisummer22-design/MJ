@@ -300,6 +300,33 @@ wording the cues do not know nothing is stored (`VOICE_USER_SPEECH` in the sessi
 said in one voice call is used from the next call, because Live's system instruction is fixed at connect, and voice
 injects only the top 5 memories (no query, so ranked by importance).
 
+### 4.7 Fresh facts: MJ searches the web the way ChatGPT does (written 2026-09-26, not yet run)
+
+Asked "latest gemini model konsa hai", MJ answered from what the model remembered (text chat) or said nothing useful
+(voice), and never searched. Two separate faults:
+
+- **Text chat:** the tool guidance said "general knowledge" needs no function, so a question about the latest version
+  of anything was answered from stale training data. `TOOL_USE_GUIDANCE` now sends anything that can change or be
+  newer than the training (latest, news, prices, scores, weather, "who is the current ...") and any fact the model is
+  unsure of to `web__search` first, and keeps "settled general knowledge" answered directly; `TURN_REMINDER` says the
+  same in a clause. The results reach the model through `outcome_text` (`mj/agent/outcome_text.py`): a list of title,
+  snippet and address instead of raw JSON full of timings and scores. Whether the local model now searches when it
+  should, and only then, is a measurement, and this touches the prompt every request carries (see the multi-turn
+  warning in 4.5): run `uv run python scripts/check_tool_calling.py single --only fresh` and `--only settled`, then
+  `all`. The new "fresh facts are searched, settled ones are not" section of that script has the cases.
+- **Voice:** the answer to a tool call was only `result.summary`, and the agent loop's summary is the generic "All 1
+  task step(s) completed and verified successfully.", so Live could run a search, a CPU reading or a volume query and
+  never learn what it found. `execute_voice_tool_call` now puts what the tools reported in
+  `AgentResult.metadata["outcome"]` (web addresses left out, 1500 characters at most) and `_tool_result_payload`
+  hands it to Live as `result`. The voice `SYSTEM_INSTRUCTION` sends fresh or unsure questions to `web__search`, and
+  says outright that naming other models is fine: it used to end "kisi aur company ya model ka naam mat lo", which a
+  model can read as a ban on answering "latest Gemini model?".
+
+`web.search` is DuckDuckGo (HTML, then the `duckduckgo_search` library) with a Wikipedia fallback. No window opens;
+"browser mein search karo" still uses `browser.search` for a visible browser. Its answers are only as good as what
+DuckDuckGo returns to this machine: if the results come back empty, or only Wikipedia pages, the next step is a search
+backed by Google (Gemini's search grounding, which Live also supports next to function calling).
+
 ---
 
 ## 5. Things that will bite you
