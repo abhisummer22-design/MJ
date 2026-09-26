@@ -327,11 +327,12 @@ Asked "latest gemini model konsa hai", MJ answered from what the model remembere
 DuckDuckGo returns to this machine: if the results come back empty, or only Wikipedia pages, the next step is a search
 backed by Google (Gemini's search grounding, which Live also supports next to function calling).
 
-### 4.8 Voice Core: chest arcs and a fixed 3D orb (written 2026-09-26, not yet seen)
+### 4.8 Voice Core: chest arcs, a fixed 3D orb and particle hills (written 2026-09-26, not yet seen)
 
 The Voice Core figure (`apps/desktop/src/components/mj/mj-core.mjs`, the dashboard's "Voice Core" orb style) had random
-"veins" on the chest and a flat 80-dot orb that the dashboard's state pill covered. Both were replaced, after the user
-drew what they wanted over screenshots of two mockups:
+"veins" on the chest, a flat 80-dot orb that the dashboard's state pill covered, and thin "wing" ridge lines on the
+sides with gold lightning on them. All three were replaced, after the user drew what they wanted over screenshots of
+mockups and sent a reference picture:
 
 - **Chest arcs.** `arcCount` (default 3) nested arcs per side leave the base of the neck, sweep out over the chest and
   run down to the bottom, mirrored left and right. They are cubic curves built in `buildArcs` (rebuilt when `arcCount`,
@@ -346,6 +347,16 @@ drew what they wanted over screenshots of two mockups:
   edge). It stays in one place; "Float" lets it drift and come nearer and farther. It turns faster while thinking and
   slower at idle, its size breathes with the voice level, and it fades out with the figure when MJ is offline. New
   `orbColor`, also set by the themes.
+- **Hills.** The sides are glowing particle mountain ranges, built in `build()` (`hill`, `hillLines`), out to the edges
+  of the scene: `hillLayers` (default 3) layers per side, the tallest at the back, each a jagged ridge (random peaks
+  over a slope that climbs away from the body) with particles below it that thin out with depth (`hillDensity`), fold
+  lines running down from the peaks, and a cyan ridge line on each layer (`hillGlow`). They lift with the voice: the
+  ridge follows the audio spectrum and the depths hardly move (`fl`). They are ordinary particles, so they scatter and
+  assemble with the figure; the ridge lines only show once it has formed. `wingH` kept its name (saved settings still
+  apply) and is now their height, 0 hides them; `wingColor` (labelled "Hills") colours them. The shape chips (Slim, Broad, Tall) leave them alone (`PRESET_KEYS`). **The gold lightning on
+  them is gone**, on the user's word ("remove the electric jitter near the hills"), and with it the `bolts`,
+  `boltGlow` and `boltColor` settings, which no longer exist. An "outline lightning" idea (a gold line tracing the
+  ridges) was mocked up and dropped.
 - **The state pill moved.** The pill and its caption ("THINKING", "Waiting on the model") are React
   (`.dashboard-stage-status` in `DashboardPanel.tsx`), drawn above the canvas at the bottom centre, which is exactly
   where the orb stands. With this orb style `mj-orb.css` moves them to the top centre, just under the orb's own header
@@ -354,7 +365,12 @@ drew what they wanted over screenshots of two mockups:
 
 No automated test covers the drawing: jsdom has no canvas, and the dashboard tests replace the engine with a stub. Not
 run, so look at it on the PC (checklist section 26). The arcs' curve was fitted by eye to the user's red drawing; if it
-is off, "Curve", "Spread" and "Arcs per side" are the knobs, and the numbers live in `buildArcs`.
+is off, "Curve", "Spread" and "Arcs per side" are the knobs, and the numbers live in `buildArcs`. The hills were
+mocked up on a plain canvas, where they were not additive: in the engine everything is drawn additively with bloom on
+top, so they may come out brighter than the mockup; "Ridge glow", "Particle density" and the alpha table `HA` in
+`frame()` are the knobs. The reference picture also shows things not built: a head drawn as contour lines with the
+whole face orange, many thin blue arches on the chest, and gold lightning down the neck to a small knot at the bottom
+centre.
 
 ---
 

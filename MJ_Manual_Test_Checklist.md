@@ -216,7 +216,7 @@ Do these on a PC where you can afford to lose the session, and save your work fi
 - [ ] Lock the screen, wait, then `screenshot lo` from another device or voice → MJ should warn that the picture is one flat colour
 - **Caveat:** the picture is only saved on the PC; it is never sent to the AI model.
 
-## 26. Voice Core orb style: chest arcs, the 3D orb and their settings
+## 26. Voice Core orb style: chest arcs, the 3D orb, the hills and their settings
 
 Switch the header's orb style to **Voice Core** (the classic sphere does not change). Written on 2026-09-26 from mockups and not run yet, so judge the look by eye and try the sliders before calling anything wrong.
 
@@ -227,7 +227,9 @@ Switch the header's orb style to **Voice Core** (the classic sphere does not cha
 - [ ] Gear panel: new **CHEST ARCS** and **ORB** sections and an **Orb** color row. **Electric length** at its lowest gives a short spark and at 1 the whole arc lights up. **Arcs per side**, **Spread**, **Curve**, **Electric jitter**, **Arc glow** (0 hides the arcs) and **Pulse speed** each visibly do what they say
 - [ ] **Orb size** 0 hides the orb. **Orb height** moves it up and down the centre line. **Float** above 0 lets it drift and come nearer and farther. **Spin speed**, **Orb glow** and **Dot count** work
 - [ ] **Save**, close and reopen the app: the new settings are remembered. **Reset** brings the defaults back. Try the themes (Ember, Jade, Violet) and the shape presets (Slim, Broad): the arcs and the orb follow
-- [ ] Stop the engine: the figure scatters into particles and the arcs and the orb fade away with it. Start it again and they come back
+- [ ] The sides are now **hills**: glowing particle mountain ranges (up to 3 layers, jagged peaks, a bright cyan ridge line on each) reaching to the edges, with **no gold lightning on them**. While MJ speaks the ridges lift with the voice
+- [ ] Gear panel, new **HILLS** section: **Height** at 0 hides the hills, **Layers** 1 to 3, **Particle density** and **Ridge glow** each visibly work. The old Wing lightning slider, Lightning glow slider and Wing lightning color row are gone. The **Hills** color row recolors them, and the themes follow
+- [ ] Stop the engine: the figure scatters into particles and the arcs, the orb and the hills fade away with it. Start it again and they come back
 
 ---
 

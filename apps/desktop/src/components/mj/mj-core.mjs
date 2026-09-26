@@ -11,7 +11,7 @@
  * Changed for the MJ dashboard (this copy no longer matches the mj-voice-core package):
  *   - `dormant` (a mount option, and mj.setDormant(bool)): MJ is unavailable, so the idle phase scatters
  *     into particles. Awake, the idle phase now stands formed instead of scattered.
- *   - The glow layer (face core light, chest arcs, wing lightning, sparkles and most of the bloom) is off while
+ *   - The glow layer (face core light, chest arcs, sparkles and most of the bloom) is off while
  *     awake and idle, and fades in for listening, thinking and speaking. `idleGlow` sets how much of it
  *     stays at idle (default 0). `idleScatter` now sets how scattered the dormant look is.
  *   - The random chest veins are gone. The chest carries `arcCount` nested arcs per side instead: they leave
@@ -19,6 +19,10 @@
  *     streak (`arcLength` of an arc long) running along each. The flat 80-dot orb is gone too: one sphere of
  *     `orbDots` dots turns in 3D at the bottom centre (`orbHeight`) and stays put unless `orbFloat` is raised.
  *     Both have their own sections in the settings panel. `veinColor` colours the arcs, `orbColor` the orb.
+ *   - The side "wings" are now hills: glowing particle mountain ranges (`hillLayers` layers of jagged ridges, a
+ *     cyan ridge line on each, particles thinning out below it) that lift with the voice. They carry no lightning,
+ *     so the wing lightning and its `bolts`, `boltGlow` and `boltColor` settings are gone. `wingH` keeps its name
+ *     but is the hills' height (0 hides them), and `wingColor` colours them.
  */
 (function (root) {
   'use strict';
@@ -27,16 +31,18 @@
   const FACTORY = {
     // shape
     headW: 108, headH: 135, headY: 300, neckW: 46, neckLen: 47, shoulderW: 346, shoulderCurve: 170,
-    lineGap: 6, fuzz: 1, wingH: 1, bolts: 1,
+    lineGap: 6, fuzz: 1,
     // glow
-    coreSize: 1, coreBright: 1, corePulse: 1, coreWhite: 1, boltGlow: 1, bloom: 1,
+    coreSize: 1, coreBright: 1, corePulse: 1, coreWhite: 1, bloom: 1,
+    // hills (wingH is their height; it kept its name so that saved settings still apply)
+    wingH: 1, hillLayers: 3, hillDensity: 1, hillGlow: 1,
     // chest arcs
     arcCount: 3, arcSpread: 1, arcCurve: 0.6, arcLength: 0.35, arcJitter: 0.35, arcGlow: 1, arcSpeed: 1,
     // orb
     orbSize: 44, orbHeight: 722, orbSpin: 1, orbFloat: 0, orbGlow: 1, orbDots: 220,
     // color
     bodyColor: '#3aa8ff', rimColor: '#d9f2ff', coreColor: '#ff9a2e', veinColor: '#ffb347', orbColor: '#d9f2ff',
-    sparkColor: '#ffc266', boltColor: '#ff9a2e', wingColor: '#bfe6ff', bgColor: '#030814',
+    sparkColor: '#ffc266', wingColor: '#bfe6ff', bgColor: '#030814',
     // behavior + voice
     idleScatter: 1, idleGlow: 0, assembleSpeed: 1, sensitivity: 1.4
   };
@@ -52,16 +58,18 @@
     { k: 'shoulderCurve', label: 'Shoulder slope', min: 70, max: 280, step: 1, shape: 1 },
     { k: 'lineGap', label: 'Line spacing', min: 4, max: 10, step: 0.5, shape: 1 },
     { k: 'fuzz', label: 'Particle aura', min: 0, max: 2, step: 0.1, shape: 1 },
-    { k: 'wingH', label: 'Wings height', min: 0, max: 1.5, step: 0.05, shape: 1 },
-    { k: 'bolts', label: 'Wing lightning', min: 0, max: 2, step: 0.1 },
     { presets: 1 },
     { sec: 'GLOW' },
     { k: 'coreSize', label: 'Face glow size', min: 0.3, max: 2, step: 0.05 },
     { k: 'coreBright', label: 'Face glow brightness', min: 0, max: 2, step: 0.05 },
     { k: 'corePulse', label: 'Face glow pulse', min: 0, max: 3, step: 0.1 },
     { k: 'coreWhite', label: 'Hot white center', min: 0, max: 1.5, step: 0.05 },
-    { k: 'boltGlow', label: 'Lightning glow', min: 0, max: 3, step: 0.1 },
     { k: 'bloom', label: 'Overall bloom', min: 0, max: 2, step: 0.05 },
+    { sec: 'HILLS' },
+    { k: 'wingH', label: 'Height (0 hides them)', min: 0, max: 1.5, step: 0.05, shape: 1, hills: 1 },
+    { k: 'hillLayers', label: 'Layers', min: 1, max: 3, step: 1, shape: 1, hills: 1 },
+    { k: 'hillDensity', label: 'Particle density', min: 0.4, max: 1.6, step: 0.1, shape: 1, hills: 1 },
+    { k: 'hillGlow', label: 'Ridge glow', min: 0, max: 2, step: 0.1 },
     { sec: 'CHEST ARCS' },
     { k: 'arcCount', label: 'Arcs per side', min: 1, max: 8, step: 1 },
     { k: 'arcSpread', label: 'Spread', min: 0.5, max: 1.2, step: 0.05 },
@@ -83,9 +91,8 @@
     { k: 'coreColor', label: 'Face core', color: 1 },
     { k: 'veinColor', label: 'Chest arcs', color: 1 },
     { k: 'orbColor', label: 'Orb', color: 1 },
-    { k: 'wingColor', label: 'Wing ridges', color: 1 },
+    { k: 'wingColor', label: 'Hills', color: 1 },
     { k: 'sparkColor', label: 'Sparkles', color: 1 },
-    { k: 'boltColor', label: 'Wing lightning', color: 1 },
     { k: 'bgColor', label: 'Background', color: 1 },
     { themes: 1 },
     { sec: 'BEHAVIOR' },
@@ -96,6 +103,8 @@
     { k: 'sensitivity', label: 'Mic sensitivity', min: 0.5, max: 3, step: 0.1 }
   ];
   const SHAPE_KEYS = SCHEMA.filter((s) => s.shape).map((s) => s.k);
+  // The shape chips (Slim, Broad, ...) reset these and set a body; the hills are not part of the body, so they stay as set.
+  const PRESET_KEYS = SCHEMA.filter((s) => s.shape && !s.hills).map((s) => s.k);
   const COLOR_KEYS = SCHEMA.filter((s) => s.color).map((s) => s.k);
 
   const SHAPE_PRESETS = {
@@ -106,9 +115,9 @@
   };
   const THEMES = {
     Ice: {},
-    Ember: { bodyColor: '#ff6a3a', rimColor: '#ffe0c8', coreColor: '#ffd84a', veinColor: '#ffe9a0', orbColor: '#ffe0c8', wingColor: '#ffb08a', sparkColor: '#fff2a8', boltColor: '#ffe066', bgColor: '#120505' },
-    Jade: { bodyColor: '#2fd6b0', rimColor: '#d6fff4', coreColor: '#b6ff6a', veinColor: '#e3ff9e', orbColor: '#d6fff4', wingColor: '#a6f5e2', sparkColor: '#f4ff9e', boltColor: '#d4ff6a', bgColor: '#021210' },
-    Violet: { bodyColor: '#9a6bff', rimColor: '#eadfff', coreColor: '#ff5ea8', veinColor: '#ffa6d6', orbColor: '#eadfff', wingColor: '#cdb8ff', sparkColor: '#ffc2e6', boltColor: '#ff7ac8', bgColor: '#08041a' }
+    Ember: { bodyColor: '#ff6a3a', rimColor: '#ffe0c8', coreColor: '#ffd84a', veinColor: '#ffe9a0', orbColor: '#ffe0c8', wingColor: '#ffb08a', sparkColor: '#fff2a8', bgColor: '#120505' },
+    Jade: { bodyColor: '#2fd6b0', rimColor: '#d6fff4', coreColor: '#b6ff6a', veinColor: '#e3ff9e', orbColor: '#d6fff4', wingColor: '#a6f5e2', sparkColor: '#f4ff9e', bgColor: '#021210' },
+    Violet: { bodyColor: '#9a6bff', rimColor: '#eadfff', coreColor: '#ff5ea8', veinColor: '#ffa6d6', orbColor: '#eadfff', wingColor: '#cdb8ff', sparkColor: '#ffc2e6', bgColor: '#08041a' }
   };
   const PHASES = ['idle', 'listening', 'thinking', 'speaking'];
   const LABELS = { idle: 'STANDBY', listening: 'LISTENING', thinking: 'THINKING', speaking: 'SPEAKING' };
@@ -261,33 +270,61 @@
       for (let i = 0; i < ns; i++) { const y = shY + R() * (H - shY); fuzz.push(Object.assign(scat(0.4 + R() * 0.5), { k: 1, y, hw: halfW(y) * (1 + Math.pow(R(), 2) * 0.08), side: R() < 0.5 ? -1 : 1, sp: 0.03 + R() * 0.07, pp: R() })); }
       this.fuzz = fuzz;
 
-      const wing = []; const ridges = []; const L = 10;
+      // Hills: glowing particle mountain ranges behind the shoulders, out to the edges of the scene. Each range is
+      // `hillLayers` layers, the tallest at the back. A layer is a jagged ridge (peaks over a slope that climbs away
+      // from the body) with particles below it that thin out with depth, and faint fold lines running down from the
+      // peaks. `fl` is how much a particle follows the voice: the ridge lifts with it and the depths hardly move.
+      const hill = []; const hillLines = [];
+      const nl = Math.max(1, Math.min(3, Math.round(C.hillLayers))), dens = Math.max(0.3, Math.min(2, C.hillDensity));
       if (C.wingH > 0.01) {
+        const HS = C.wingH, NR = 133; // ridge samples, every 4 units from 130 to 658 away from the centre line
+        const bin = (dx) => Math.max(0, Math.min(39, Math.floor((dx - 130) / 530 * 40))); // which spectrum bin lifts it
         for (const s of [-1, 1]) {
-          for (let l = 0; l < L; l++) {
-            const p1 = R() * 6.28, p2 = R() * 6.28, p3 = R() * 6.28;
-            const ridge = { s, l, pts: [], off: R(), sp: 0.16 + R() * 0.22, on: l < 8 && R() < 0.75 };
-            for (let d = 150; d <= 660; d += 3.2) {
-              const base = shY + 113 - (d - 280) * 0.78 * C.wingH + l * 30 + (s < 0 ? 0 : 6);
-              const n = Math.sin(d * 0.021 + p1) * 26 + Math.sin(d * 0.057 + p2) * 12 + Math.sin(d * 0.13 + p3) * 5;
-              const y0 = base + n * (0.5 + 0.5 * Math.min(1, Math.max(0, d - 250) / 150)) * Math.min(1, C.wingH + 0.3);
-              if (y0 > H + 10 || y0 < -10) continue;
-              if (d < halfW(y0) + 14) continue;
-              const dn = Math.max(0, (d - 250) / 410); const bi = Math.max(0, Math.min(39, Math.floor(dn * 40)));
-              const amp = 55 * (1 - (l / L) * 0.7) * (0.6 + 0.4 * dn);
-              const gold = R() < 0.05;
-              ridge.pts.push({ d, by: y0, bi, amp });
-              wing.push(Object.assign({ s, l, d, by: y0, bi, amp, b: gold ? 3 : (l < 3 || R() < 0.3 ? 0 : 1), tw: R() * 6.28 }, scat(0.45 + d / 1400 + R() * 0.15)));
-              for (let k = 0; k < 2; k++) {
-                const off = Math.pow(R(), 1.6) * (18 + l * 3);
-                wing.push(Object.assign({ s, l, d: d + (R() - 0.5) * 3, by: y0 + off, bi, amp: amp * 0.8, b: 2, tw: 0 }, scat(0.45 + d / 1400 + R() * 0.15)));
+          for (let lay = 0; lay < nl; lay++) {
+            const peaks = [];
+            for (let i = 0; i < 5 + lay; i++) peaks.push({ c: 170 + R() * 470, h: (46 + R() * 48) * (1 - lay * 0.18) * HS, w: 55 + R() * 55 });
+            const p1 = R() * 6.28, p2 = R() * 6.28, p3 = R() * 6.28, off = lay * 46;
+            const ln = { s, lay, d: new Float32Array(NR), y: new Float32Array(NR), bi: new Uint8Array(NR), ok: new Uint8Array(NR) };
+            for (let i = 0; i < NR; i++) {
+              const dx = 130 + i * 4, t = clamp01((dx - 140) / 300), sm = t * t * (3 - 2 * t);
+              let pk = 0;
+              for (const q of peaks) { const u = 1 - Math.abs(dx - q.c) / q.w; if (u > 0) pk = Math.max(pk, q.h * Math.pow(u, 1.5)); }
+              ln.d[i] = dx; ln.bi[i] = bin(dx);
+              ln.y[i] = 470 - 150 * sm * HS + off + (dx > 520 ? 0.15 * (dx - 520) : 0) - pk
+                + Math.sin(dx * 0.53 + p1) * 3.5 + Math.sin(dx * 1.31 + p2) * 2 + Math.sin(dx * 2.9 + p3) * 1.2;
+            }
+            for (let i = 0; i < NR; i++) {
+              const dx = ln.d[i], y = ln.y[i];
+              if (dx < halfW(y) + 10) continue; // behind the body
+              ln.ok[i] = 1;
+              hill.push(Object.assign({ s, lay, d: dx, by: y, fl: 1, bi: ln.bi[i], b: lay === nl - 1 && R() < 0.12 ? 4 : 0, tw: R() * 6.28 }, scat(0.45 + dx / 1400 + R() * 0.15)));
+              const dmax = 200 + 40 * lay;
+              for (let dd = 6; dd < dmax; dd += 5 + R() * 3) {
+                if (R() > dens * 0.85 * Math.exp(-dd / (65 + 15 * lay))) continue;
+                const yy = y + dd + (R() - 0.5) * 3, xx = dx + (R() - 0.5) * 4;
+                if (yy > H + 12) break;
+                if (xx < halfW(yy) + 10) continue;
+                hill.push(Object.assign({ s, lay, d: xx, by: yy, fl: Math.exp(-dd / 70), bi: ln.bi[i], b: dd < 14 ? 0 : dd < 45 ? 1 : dd < 100 ? 2 : 3, tw: 0 }, scat(0.45 + dx / 1400 + R() * 0.15)));
               }
             }
-            if (ridge.pts.length > 12) ridges.push(ridge);
+            for (const pk of peaks) {
+              const ai = Math.round((pk.c - 130) / 4); if (ai < 0 || ai >= NR) continue;
+              const y1 = ln.y[ai];
+              for (const sd of [-1, 1]) {
+                const ex = pk.c + sd * pk.w * (0.9 + R() * 0.4), ey = y1 + pk.h * 0.9 + 40 + R() * 30;
+                for (let q = 1; q <= 36; q++) {
+                  const u = q / 36, lx = pk.c + (ex - pk.c) * u + (R() - 0.5) * 5 * u, ly = y1 + (ey - y1) * u + (R() - 0.5) * 3 * u;
+                  if (lx < halfW(ly) + 10 || lx > 660) continue;
+                  const ri = Math.max(0, Math.min(NR - 1, Math.round((lx - 130) / 4)));
+                  hill.push(Object.assign({ s, lay, d: lx, by: ly, fl: Math.exp(-Math.max(0, ly - ln.y[ri]) / 70), bi: bin(lx), b: 5, tw: 0 }, scat(0.45 + lx / 1400 + R() * 0.15)));
+                }
+              }
+            }
+            hillLines.push(ln);
           }
         }
       }
-      this.wing = wing; this.ridges = ridges;
+      this.hill = hill; this.hillLines = hillLines; this.hillNl = nl;
 
       // The chest arcs and the orb are not built here: they follow their own settings and are built when first drawn
       // (buildArcs, buildOrb). Clearing the key only makes the arcs pick up the body's new shape.
@@ -575,55 +612,45 @@
       ctx.fillStyle = bg; ctx.fillRect(X0, Y0, VW, VH);
       ctx.globalCompositeOperation = 'lighter';
 
-      // ---- wings
-      const wing = this.wing;
-      const wp = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-      const wAmp = 2.5 + E * 6, t11 = t * 1.1, t22 = t * 2.2;
-      for (let i = 0; i < wing.length; i += st) {
-        const p = wing[i];
-        if (p.b === 3 && Math.sin(t22 + p.tw) < -0.2) continue;
-        const y = p.by + Math.sin(p.d * 0.018 - t11 + p.l * 0.7 + p.s) * wAmp - spec[p.bi] * p.amp;
-        M(p, CX + p.s * p.d, y);
-        const z = (p.b === 3 ? 2.4 : p.b === 0 ? 1.8 : 1.3) * sz;
-        wp[p.b].rect(mx, my, z, z);
+      // ---- hills (behind the figure): particles by layer and class, then a glowing ridge line on each layer.
+      // Classes: 0 ridge and near-ridge, 1 to 3 nearer to deeper fill, 4 ridge dots that blink, 5 fold lines.
+      const hill = this.hill, nl = this.hillNl;
+      const hp = []; for (let i = 0; i < 18; i++) hp.push(new Path2D());
+      const t22 = t * 2.2;
+      for (let i = 0; i < hill.length; i += st) {
+        const p = hill[i];
+        if (p.b === 4 && Math.sin(t22 + p.tw) < -0.2) continue;
+        M(p, CX + p.s * p.d, p.by - spec[p.bi] * 22 * p.fl);
+        const z = (p.b === 0 || p.b === 4 ? 2 : p.b === 5 ? 1.6 : 1.8) * sz;
+        hp[p.lay * 6 + p.b].rect(mx, my, z, z);
       }
-      ctx.globalAlpha = 0.75; ctx.fillStyle = C.wingColor; ctx.fill(wp[0]);
-      ctx.globalAlpha = 0.55; ctx.fillStyle = C.bodyColor; ctx.fill(wp[1]);
-      ctx.globalAlpha = 0.25 + E * 0.15; ctx.fill(wp[2]);
-      ctx.globalAlpha = 0.9 * glow; ctx.fillStyle = C.sparkColor; ctx.fill(wp[3]);
-
-      // ---- wing lightning
-      const wA = clamp01((A - 0.7) / 0.3) * C.bolts * glow;
-      if (wA > 0.01 && this.ridges.length) {
-        const path = new Path2D(), heads = new Path2D();
-        const streaks = E > 0.5 ? 2 : 1; const len = Math.floor(10 + E * 24);
-        for (const r of this.ridges) {
-          if (!r.on) continue;
-          const n = r.pts.length;
-          for (let q = 0; q < streaks; q++) {
-            const u = (t * r.sp * (0.6 + E * 1.6) + r.off + q * 0.55) % 1.35; if (u > 1) continue;
-            const hi = Math.floor(u * (n - 1)), lo = Math.max(0, hi - len);
-            let px = -99, hx = 0, hy = 0;
-            for (let i = lo; i <= hi; i++) {
-              const p = r.pts[i];
-              const x = CX + r.s * p.d;
-              const y = p.by + Math.sin(p.d * 0.018 - t11 + r.l * 0.7 + r.s) * wAmp - spec[p.bi] * p.amp + Math.sin(i * 1.7 + t * 40) * 1.2;
-              if (Math.abs(p.d - px) > 10) path.moveTo(x, y); else path.lineTo(x, y);
-              px = p.d; hx = x; hy = y;
-            }
-            heads.rect(hx - 1.6, hy - 1.6, 3.2, 3.2);
-            for (let j = 0; j < 5; j++) heads.rect(hx + Math.sin(t * 37 + j * 11 + r.off * 50) * (6 + j * 3), hy + Math.cos(t * 29 + j * 7 + r.off * 30) * (5 + j * 2), 1.5, 1.5);
+      const HA = [0.8, 0.52, 0.3, 0.17, 0.9, 0.42];
+      for (let lay = 0; lay < nl; lay++) {
+        const la = nl === 1 ? 1 : 0.6 + 0.4 * lay / (nl - 1);
+        for (let b = 0; b < 6; b++) {
+          ctx.fillStyle = b === 0 || b === 4 ? C.wingColor : C.bodyColor;
+          ctx.globalAlpha = HA[b] * (b === 4 ? 1 : la);
+          ctx.fill(hp[lay * 6 + b]);
+        }
+      }
+      // the ridge lines only show once the figure has formed, so they never hang in the air while it is scattered
+      const rimA = clamp01((A - 0.7) / 0.3) * C.hillGlow * (0.65 + 0.35 * glow);
+      if (rimA > 0.01 && this.hillLines.length) {
+        const rp = [new Path2D(), new Path2D(), new Path2D()];
+        for (const ln of this.hillLines) {
+          const pth = rp[ln.lay]; let go = false;
+          for (let i = 0; i < ln.d.length; i++) {
+            if (!ln.ok[i]) { go = false; continue; }
+            const x = CX + ln.s * ln.d[i], y = ln.y[i] - spec[ln.bi[i]] * 22;
+            if (go) pth.lineTo(x, y); else { pth.moveTo(x, y); go = true; }
           }
         }
-        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        const bg2 = C.boltGlow;
-        const passes = [[C.boltColor, 0.18, 8, 1], [C.boltColor, 0.35, 4, 1], [C.boltColor, 0.9, 1.8, 0], ['#fff1d0', 0.35, 0.6, 0]];
-        for (const [col, al, lw, halo] of passes) {
-          if (halo && bg2 <= 0) continue;
-          ctx.strokeStyle = col; ctx.globalAlpha = Math.min(1, al * wA * (halo ? Math.min(bg2, 1.6) : 1));
-          ctx.lineWidth = halo ? lw * (0.5 + bg2 * 0.5) : lw; ctx.stroke(path);
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = C.wingColor;
+        for (let lay = 0; lay < nl; lay++) {
+          const la = nl === 1 ? 1 : 0.6 + 0.4 * lay / (nl - 1);
+          ctx.globalAlpha = Math.min(1, 0.1 * rimA * la); ctx.lineWidth = 5; ctx.stroke(rp[lay]);
+          ctx.globalAlpha = Math.min(1, 0.8 * rimA * la); ctx.lineWidth = 1.4; ctx.stroke(rp[lay]);
         }
-        ctx.fillStyle = C.boltColor; ctx.globalAlpha = Math.min(1, 0.95 * wA); ctx.fill(heads);
       }
 
       // ---- figure
@@ -904,7 +931,7 @@
       for (const item of SCHEMA) {
         if (item.sec) { const d = el('div', 'mjc-sec'); d.textContent = item.sec; pb.appendChild(d); continue; }
         if (item.presets || item.themes) {
-          const src = item.presets ? SHAPE_PRESETS : THEMES; const keys = item.presets ? SHAPE_KEYS : COLOR_KEYS;
+          const src = item.presets ? SHAPE_PRESETS : THEMES; const keys = item.presets ? PRESET_KEYS : COLOR_KEYS;
           const wrap = el('div', 'mjc-chips');
           for (const name of Object.keys(src)) {
             const b = el('button'); b.type = 'button'; b.textContent = name;
