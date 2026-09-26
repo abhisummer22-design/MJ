@@ -165,6 +165,8 @@ Based on everything actually implemented and registered right now, including AI 
 - [ ] Say a mixed Hindi-English sentence → should be understood and answered naturally in kind
 - [ ] Say nothing for a while after MJ finishes speaking → it should wait, not time out awkwardly or repeat itself
 - [ ] Disconnect (close the voice panel) mid-conversation → should not crash the engine or leave it in a bad state; reopening voice should work again cleanly
+- [ ] Say one command in voice mode (e.g. `notepad kholo`) → MJ answers in **one** voice, once (not two MJs talking at the same time), and only one Notepad opens. Do it in `pnpm tauri dev` / `start.bat`, which is where a second session used to appear
+- [ ] Close the voice panel → the Windows microphone-in-use indicator goes off (no session is left listening behind the panel); open and close it three times, then speak with it closed → nothing answers
 - [ ] Turn the microphone off for desktop apps (Windows Settings → Privacy & security → Microphone) and open voice → the panel says "MJ is not allowed to use the microphone." and where to turn it on, not just "Microphone connection error"
 - [ ] Disable or unplug the microphone and open voice → "No microphone was found." with the Sound settings hint
 - [ ] On a PC whose security software refuses the microphone to `msedgewebview2.exe` → "The microphone could not be started." with the hint about another app or security software, and the browser's own wording (`NotReadableError: Could not start audio source`) small underneath

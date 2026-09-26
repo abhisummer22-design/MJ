@@ -52,6 +52,13 @@ export class VoiceClient {
   private playbackQueueEndsAt = 0;
   private activeSources: AudioBufferSourceNode[] = [];
   private callbacks: VoiceClientCallbacks;
+  /**
+   * Set by stop(). A start() that is still waiting for the microphone or the connection when it is set has to give up
+   * when it wakes: stop() can only let go of what exists at that moment, so without this the abandoned start goes on to
+   * open the microphone and the connection anyway, and nothing holds a reference to close them - a second, unstoppable
+   * voice session that answers the same speech, so that two MJs talk at once.
+   */
+  private stopped = false;
 
   constructor(
     private readonly baseUrl: string,
@@ -62,11 +69,25 @@ export class VoiceClient {
   }
 
   public async start(sessionId: string = "voice-session"): Promise<void> {
+    this.stopped = false;
     this.callbacks.onStatusChange?.("connecting");
 
-    this.micStream = await openMicrophone({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
+    let micStream: MediaStream;
+    try {
+      micStream = await openMicrophone({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+    } catch (error) {
+      // Stopped while the microphone was being opened: the caller has moved on, so this failure is not news.
+      if (this.stopped) return;
+      throw error;
+    }
+    if (this.stopped) {
+      // Nothing else exists yet, so the microphone is all there is to let go of.
+      micStream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    this.micStream = micStream;
 
     const wsUrl = `${getWebSocketUrl(this.baseUrl, this.sessionToken, "/ws/voice")}${
       this.sessionToken ? "&" : "?"
@@ -75,15 +96,25 @@ export class VoiceClient {
     this.ws = new WebSocket(wsUrl);
     this.ws.binaryType = "arraybuffer";
 
-    await new Promise<void>((resolve, reject) => {
-      if (!this.ws) {
-        reject(new Error("Voice WebSocket failed to initialize"));
-        return;
-      }
-      this.ws.onopen = () => resolve();
-      this.ws.onerror = () => reject(new Error("Failed to connect to voice service"));
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (!this.ws) {
+          reject(new Error("Voice WebSocket failed to initialize"));
+          return;
+        }
+        this.ws.onopen = () => resolve();
+        this.ws.onerror = () => reject(new Error("Failed to connect to voice service"));
+      });
+    } catch (error) {
+      // Stopped while connecting: stop() closed the connection itself, and that is what raised this.
+      if (this.stopped) return;
+      throw error;
+    }
 
+    if (this.stopped) {
+      this.release();
+      return;
+    }
     if (!this.ws) {
       return;
     }
@@ -106,12 +137,20 @@ export class VoiceClient {
   }
 
   public stop(): void {
+    this.stopped = true;
+    this.release();
+    this.callbacks.onStatusChange?.("idle");
+  }
+
+  /** Lets go of everything this client holds - the microphone, the connection, playback - without telling anyone. */
+  private release(): void {
     this.processorNode?.disconnect();
     this.sourceNode?.disconnect();
     this.micStream?.getTracks().forEach((track) => track.stop());
     this.stopPlayback();
 
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    // A connection still being made has to be closed too, or it opens later with nothing left to close it.
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       this.ws.close();
     }
     this.ws = null;
@@ -121,8 +160,6 @@ export class VoiceClient {
     this.micStream = null;
     this.sourceNode = null;
     this.processorNode = null;
-
-    this.callbacks.onStatusChange?.("idle");
   }
 
   private handleMicAudio(event: AudioProcessingEvent): void {

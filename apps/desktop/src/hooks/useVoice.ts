@@ -49,20 +49,29 @@ export function useVoice() {
     setToolStatus(null);
     setVoiceStatus("connecting");
 
-    const client = new VoiceClient(api.getBaseUrl(), api.getSessionToken(), {
+    // Only the client the panel currently holds may change what the panel shows. One that was stopped or replaced while
+    // it was still starting (React runs every effect twice in development) must not touch the status or the transcript
+    // of the one that replaced it, and a socket that closes late must not report "idle" over a new session.
+    const isCurrent = () => clientRef.current === client;
+
+    const client: VoiceClient = new VoiceClient(api.getBaseUrl(), api.getSessionToken(), {
       onStatusChange: (s) => {
+        if (!isCurrent()) return;
         setStatus(s);
         setVoiceStatus(s);
       },
       onTranscriptUser: (text) => {
+        if (!isCurrent()) return;
         setUserTranscript((prev) => prev + text);
         setVoiceStatus("listening");
       },
       onTranscriptAssistant: (text) => {
+        if (!isCurrent()) return;
         setAssistantTranscript((prev) => prev + text);
         setVoiceStatus("speaking");
       },
       onToolStatus: (detail) => {
+        if (!isCurrent()) return;
         setToolStatus(detail);
         if (detail.phase === "started") {
           setVoiceStatus("processing");
@@ -71,11 +80,13 @@ export function useVoice() {
         }
       },
       onTurnComplete: () => {
+        if (!isCurrent()) return;
         setUserTranscript("");
         setAssistantTranscript("");
         setVoiceStatus("listening");
       },
       onError: (message) => {
+        if (!isCurrent()) return;
         setError({ kind: "connection", label: CONNECTION_LABEL, message });
         setStatus("error");
         setVoiceStatus("error");
@@ -89,6 +100,8 @@ export function useVoice() {
       // Whatever was opened before the failure must not stay live behind an error message: when it is the connection
       // that failed, the microphone is already open, and nothing else holds a reference to the client to close it.
       client.stop();
+      // A start that was stopped or replaced meanwhile is not this panel's error to show, nor its reference to clear.
+      if (!isCurrent()) return;
       clientRef.current = null;
       setStatus("idle");
       setVoiceStatus(null);
