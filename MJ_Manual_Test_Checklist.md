@@ -134,13 +134,14 @@ Based on everything actually implemented and registered right now, including AI 
 - [ ] `Remember that mera favourite browser Chrome hai` → should confirm/acknowledge naturally
 - [ ] In the **same session**, ask `mera favourite browser kya hai` → should recall it
 - [ ] **Cross-session recall (the real test of this feature):** close the app fully, reopen, start a **fresh conversation**, ask a differently-worded question like `main kaunsa browser use karta hoon` → should still recall Chrome, even though it's a new session and different wording
-- [ ] **Cross-lingual recall:** tell it a fact in Hinglish (`mera naam Abhishek hai`), then later ask in plain English (`what's my name`) → should still recall
+- [ ] **Cross-lingual recall:** tell it a fact in Hinglish and ask for it to be kept: `mera naam Abhishek hai, yaad rakhna` (or `mera naam Abhishek hai` and then, in the next message, only `yaad rakhna` / `remember this`) → it shows in "What MJ Remembers"; then later ask in plain English (`what's my name`) → should still recall. Without a request to remember, a plain statement like this is not stored
 - [ ] Tell it something contradicting an earlier fact (`ab mera favourite browser Edge hai`) → should update, and a later query should return Edge, not both
 - [ ] Reference resolution (short-term, same session): `notepad kholo` then `ab isko band karo` → "isko" should resolve to notepad
 
 ## 17. Long-Term Memory (voice mode)
 
 - [ ] Start a voice session, say "Remember that mera pasandida code editor VS Code hai"
+- [ ] In voice, say `Mera naam Abhishek hai`, wait for MJ's answer, then say only `yaad rakhna` (or `remember this`) → open "What MJ Remembers": "Mera naam Abhishek hai" is there. Try the one-sentence form too: `Mera naam Abhishek hai, yaad rakhna`. If nothing shows, the `VOICE_USER_SPEECH` and `VOICE_MEMORY_ERROR` lines in `logs/session.log` show what Live heard and whether saving failed
 - [ ] **End that voice session, start a brand-new one**, ask "which editor do I use" → should recall it (facts said in one voice call only apply starting from the *next* call — see caveat below)
 - **Caveat:** a fact stated mid-call will not change what MJ already knows for the *rest of that same call* — Gemini Live's system instruction is fixed once the call starts. It will apply from the next call onward. This is expected, not a bug.
 

@@ -1,6 +1,7 @@
 """Comprehensive unit and scenario tests for Long-Term Memory Foundation (Phase 1 / Step 1.6)."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -15,6 +16,7 @@ from mj.memory import (
     contains_sensitive_data,
     evaluate_memory_policy,
 )
+from mj.memory.extractor import previous_user_message
 from mj.persistence.database import DatabaseManager
 
 
@@ -498,3 +500,103 @@ async def test_a_bare_remember_stores_nothing_and_says_so(db_session):
     assert record is None
     assert status == "NO_MEMORY_INTENT"
     assert await MemoryService(db_session).list_memories() == []
+
+
+# ==========================================
+# 13. A Request On Its Own, A Request At The End, And Devanagari
+# ==========================================
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    ["Remember this", "yaad rakhna", "Isko yaad rakho.", "Please remember that", "याद रखना", "इसको याद रखो"],
+)
+def test_a_request_with_nothing_else_in_it_keeps_what_was_said_just_before(request_text):
+    """'Mera naam Abhishek hai' and then, separately, 'yaad rakhna' used to keep nothing at all."""
+    candidate = MemoryExtractor().extract_candidate(request_text, previous_text="Mera naam Abhishek hai")
+
+    assert candidate is not None
+    assert candidate.category == MemoryCategory.FACT
+    assert candidate.content == "Mera naam Abhishek hai"
+
+
+@pytest.mark.parametrize("previous", ["", "yaad rakhna", "Kya tum meri madad kar sakte ho?", "ok"])
+def test_a_request_on_its_own_keeps_nothing_when_what_came_before_is_not_a_statement(previous):
+    assert MemoryExtractor().extract_candidate("Remember this", previous_text=previous) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_content"),
+    [
+        ("Mera naam Abhishek hai, yaad rakhna", "Mera naam Abhishek hai"),
+        ("Mera naam Abhishek hai. Isko yaad rakhna.", "Mera naam Abhishek hai"),
+        ("mera naam Abhishek hai yaad rakhna", "mera naam Abhishek hai"),
+        ("My name is Abhishek, remember this", "My name is Abhishek"),
+        ("मेरा नाम अभिषेक है, याद रखना", "मेरा नाम अभिषेक है"),
+    ],
+)
+def test_a_request_at_the_end_keeps_what_came_before_it(text, expected_content):
+    candidate = MemoryExtractor().extract_candidate(text)
+
+    assert candidate is not None
+    assert candidate.content == expected_content
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_content"),
+    [
+        ("remember kar lo ki mera naam Abhishek hai", "mera naam Abhishek hai"),
+        ("Mera naam Abhishek hai, isko remember kar lo", "Mera naam Abhishek hai"),
+    ],
+)
+def test_remember_kar_lo_is_a_request_too(text, expected_content):
+    candidate = MemoryExtractor().extract_candidate(text)
+
+    assert candidate is not None
+    assert candidate.content == expected_content
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["kal yaad rakhna", "I can't remember it", "do you remember this", "Kya tum yaad rakhoge"],
+)
+def test_words_that_only_look_like_a_request_at_the_end_keep_nothing(text):
+    assert MemoryExtractor().extract_candidate(text) is None
+
+
+def test_a_devanagari_request_keeps_the_fact_after_it_with_its_vowel_signs():
+    candidate = MemoryExtractor().extract_candidate("याद रखना कि मेरा नाम अभिषेक है")
+
+    assert candidate is not None
+    assert candidate.content == "मेरा नाम अभिषेक है"
+    assert candidate.normalized_content == "मेरा नाम अभिषेक है"  # the vowel signs are not \w, and must survive
+
+
+def test_a_devanagari_name_that_starts_like_a_question_word_is_still_a_fact():
+    candidate = MemoryExtractor().extract_candidate("याद रखना कि कबीर मेरे दोस्त हैं")
+
+    assert candidate is not None
+    assert candidate.content == "कबीर मेरे दोस्त हैं"
+
+
+def test_the_previous_user_message_is_the_one_before_the_latest_and_never_an_assistant_reply():
+    history = [
+        SimpleNamespace(role="user", content="Mera naam Abhishek hai"),
+        SimpleNamespace(role="assistant", content="Nice to meet you"),
+        SimpleNamespace(role="user", content="yaad rakhna"),
+    ]
+
+    assert previous_user_message(history) == "Mera naam Abhishek hai"
+    assert previous_user_message(history[-1:]) is None
+    assert previous_user_message([]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_request_on_its_own_stores_what_the_user_said_before_it(db_session):
+    record, status = await MemoryManager().process_explicit_memory(
+        text="Yaad rakhna", db=db_session, previous_text="Mera naam Abhishek hai"
+    )
+
+    assert status == "STORED"
+    assert record is not None
+    assert record.content == "Mera naam Abhishek hai"

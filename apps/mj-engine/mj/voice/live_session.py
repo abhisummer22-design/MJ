@@ -130,6 +130,8 @@ class LiveVoiceSession:
         self._request_counter = 0
         self._last_user_speech_at: float | None = None
         self._pending_user_transcript: list[str] = []
+        # What the user said in the turn before, so that a "remember this" with nothing else in it keeps that.
+        self._previous_user_turn: str | None = None
         self._background_tasks: set[asyncio.Task[None]] = set()
         # When the last tool answer went back to Live: the next audio after it is the reply to that tool.
         self._tool_response_sent_at: float | None = None
@@ -181,7 +183,7 @@ class LiveVoiceSession:
             logger.warning("Failed to load preferences for voice session", exc_info=True)
             return UserPreferences()
 
-    async def _capture_memory(self, text: str) -> None:
+    async def _capture_memory(self, text: str, previous_text: str | None = None) -> None:
         """Store an explicit memory statement from a completed user turn, if any.
 
         Runs in the background (see _run_in_background) - this only affects future
@@ -193,7 +195,7 @@ class LiveVoiceSession:
             async with self._get_db_manager().session() as db:
                 if not (await load_preferences(db)).memory_capture_enabled:
                     return
-                await get_memory_manager().process_explicit_memory(text=text, db=db)
+                await get_memory_manager().process_explicit_memory(text=text, db=db, previous_text=previous_text)
         except Exception as exc:
             self._log_timing("VOICE_MEMORY_ERROR", f"phase=capture error={exc!r}")
             logger.warning("Failed to process voice memory candidate", exc_info=True)
@@ -469,8 +471,10 @@ class LiveVoiceSession:
                         if self._pending_user_transcript:
                             full_text = "".join(self._pending_user_transcript)
                             self._pending_user_transcript = []
+                            previous_turn = self._previous_user_turn
+                            self._previous_user_turn = full_text
                             # Storing a new fact only helps future turns/sessions, since
                             # this session's system_instruction is already fixed - so
                             # this must never delay delivering turn_complete to the user.
-                            self._run_in_background(self._capture_memory(full_text))
+                            self._run_in_background(self._capture_memory(full_text, previous_text=previous_turn))
                         yield VoiceEvent(type="turn_complete")

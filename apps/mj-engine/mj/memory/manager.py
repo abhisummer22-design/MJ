@@ -22,18 +22,23 @@ class MemoryManager:
         self,
         text: str,
         source: MemorySource = MemorySource.USER_EXPLICIT,
+        previous_text: str | None = None,
     ) -> MemoryCandidate | None:
-        """Extract a potential MemoryCandidate from raw user text."""
-        return self.extractor.extract_candidate(text=text, source=source)
+        """Extract a potential MemoryCandidate from raw user text.
+
+        `previous_text` is what the user said just before: a bare "remember this" asks to keep that.
+        """
+        return self.extractor.extract_candidate(text=text, source=source, previous_text=previous_text)
 
     async def process_explicit_memory(
         self,
         text: str,
         db: AsyncSession,
         source: MemorySource = MemorySource.USER_EXPLICIT,
+        previous_text: str | None = None,
     ) -> tuple[MemoryRecord | None, str]:
         """Attempt to extract, validate, and persist an explicit user memory request."""
-        candidate = self.capture_candidate(text=text, source=source)
+        candidate = self.capture_candidate(text=text, source=source, previous_text=previous_text)
         if not candidate:
             return None, "NO_MEMORY_INTENT"
 

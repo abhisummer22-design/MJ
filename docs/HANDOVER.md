@@ -277,6 +277,29 @@ the answer to "cpu kitna use ho raha hai". Voice already let Gemini pick tools, 
 It claims 501 backend / 47 frontend tests and was last touched 2026-08-29. The real numbers
 are in §3. Either update it or delete it; leaving it is actively misleading.
 
+### 4.6 Long-term memory: what counts as "remember this"
+
+Every chat message and every finished voice turn goes through `MemoryExtractor` (`mj/memory/extractor.py`). It is
+rule-based on purpose (no model call, so it cannot invent a memory) and keeps only two kinds of thing:
+
+- **A request to remember**, and then only what the user wanted kept, not the request itself. First: "remember that X",
+  "remember this: X", "yaad rakho / yaad rakhna (ki) X", "remember kar lo X", "note that X", also after "please", "MJ" or
+  "can you", and in Devanagari ("याद रखना कि X"). Last: "X, yaad rakhna", "X, isko remember kar lo", "X, remember this"
+  (an English request at the end needs a comma or full stop before it, and any request at the end needs at least three
+  words before it). On its own ("remember this", "yaad rakhna") it keeps what the user said just before it: text chat
+  passes the previous user message from the history window (`previous_user_message`), voice passes the previous turn.
+- **A few plain statements with no request**: the primary/favourite/default browser, a language ("I prefer Hindi";
+  only a real language name counts), the current project, a project's backend.
+
+A question is never kept ("mera primary browser kya hai"), and the policy refuses credentials after any request.
+Facts are stored as said, in whatever script they came in; the local embedding model is multilingual.
+
+Known gaps: the model is not told whether a memory was saved (`chat.py` and `ws.py` drop the result), so it can say
+"yaad rakhunga" when nothing was stored; voice only sees what Live's transcript says, so if it returns Hindi in a
+wording the cues do not know nothing is stored (`VOICE_USER_SPEECH` in the session log shows the transcript); a fact
+said in one voice call is used from the next call, because Live's system instruction is fixed at connect, and voice
+injects only the top 5 memories (no query, so ranked by importance).
+
 ---
 
 ## 5. Things that will bite you

@@ -131,6 +131,7 @@ async def post_chat(
 
     memory_context: list[dict] = []
     async with db_manager.session() as db:
+        from mj.memory.extractor import previous_user_message
         from mj.memory.manager import get_memory_manager
         from mj.persistence.service import PersistenceService
         from mj.preferences import load_preferences
@@ -164,7 +165,10 @@ async def post_chat(
         # message is one, and retrieve facts relevant to this message for the prompt.
         memory_manager = get_memory_manager()
         if preferences.memory_capture_enabled:
-            await memory_manager.process_explicit_memory(text=user_text, db=db)
+            # A "remember this" with nothing else in it means what the user said just before it.
+            await memory_manager.process_explicit_memory(
+                text=user_text, db=db, previous_text=previous_user_message(raw_history)
+            )
         memory_context = await memory_manager.get_memory_context(query=user_text, db=db)
 
     # Transaction 1 is fully committed & closed before AI network call

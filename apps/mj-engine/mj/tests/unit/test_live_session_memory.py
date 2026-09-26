@@ -84,6 +84,42 @@ async def test_capture_memory_stores_explicit_statement(voice_session: LiveVoice
 
 
 @pytest.mark.asyncio
+async def test_capture_memory_keeps_the_turn_before_for_a_request_on_its_own(voice_session: LiveVoiceSession):
+    """'Mera naam Abhishek hai', then in the next turn just 'yaad rakhna': what was said before is kept."""
+    await voice_session._capture_memory("Yaad rakhna", previous_text="Mera naam Abhishek hai")
+
+    context = await voice_session._fetch_memory_context()
+    assert any("Abhishek" in item["content"] for item in context)
+
+
+@pytest.mark.asyncio
+async def test_drain_hands_the_previous_turn_to_the_next_capture(voice_session: LiveVoiceSession, monkeypatch):
+    captured: list[tuple[str, str | None]] = []
+
+    async def record(text: str, previous_text: str | None = None) -> None:
+        captured.append((text, previous_text))
+
+    monkeypatch.setattr(voice_session, "_capture_memory", record)
+    fake_session = _FakeLiveSession(
+        [
+            _fake_response(input_text="Mera naam Abhishek hai"),
+            _fake_response(turn_complete=True),
+            _fake_response(input_text="Yaad rakhna"),
+            _fake_response(turn_complete=True),
+        ]
+    )
+
+    drain_gen = voice_session._drain(fake_session)
+    for _ in range(4):
+        await drain_gen.__anext__()
+    await drain_gen.aclose()
+
+    assert voice_session._background_tasks
+    await asyncio.wait(voice_session._background_tasks)
+    assert captured == [("Mera naam Abhishek hai", None), ("Yaad rakhna", "Mera naam Abhishek hai")]
+
+
+@pytest.mark.asyncio
 async def test_capture_memory_ignores_casual_speech(voice_session: LiveVoiceSession):
     """Ordinary conversational speech with no memory cue is not stored."""
     await voice_session._capture_memory("Aaj mausam kaisa hai")
