@@ -131,6 +131,11 @@ class LiveVoiceSession:
         self._last_user_speech_at: float | None = None
         self._pending_user_transcript: list[str] = []
         self._background_tasks: set[asyncio.Task[None]] = set()
+        # When the last tool answer went back to Live: the next audio after it is the reply to that tool.
+        self._tool_response_sent_at: float | None = None
+        # Tokens Live last reported for the whole conversation (tool declarations plus everything said so far). The
+        # context a turn is answered from grows with the conversation, so this is logged with each finished turn.
+        self._last_total_tokens: int | None = None
 
     def _next_request_id(self) -> str:
         self._request_counter += 1
@@ -326,9 +331,22 @@ class LiveVoiceSession:
         window_peak = 0
         window_chunks = 0
         loud_chunks = 0
+        window_bytes = 0
+        # How far apart the chunks arrived and how long handing one to Live took, worst case in this window. A page
+        # that is busy delivers its microphone late and in bursts (one big gap, then a run of tiny ones); a slow
+        # hand-over to Live shows as a big send time. Either makes the end of a sentence reach Live late, and the
+        # longer the sentence, the more of it is late - which is what a long voice note looks like from outside.
+        last_arrival_at: float | None = None
+        window_max_gap = 0.0
+        window_max_send = 0.0
 
         async for chunk in incoming_audio:
+            arrived_at = time.perf_counter()
+            if last_arrival_at is not None:
+                window_max_gap = max(window_max_gap, arrived_at - last_arrival_at)
+            last_arrival_at = arrived_at
             total_bytes += len(chunk)
+            window_bytes += len(chunk)
 
             samples = np.frombuffer(chunk, dtype=np.int16)
             if samples.size:
@@ -343,18 +361,27 @@ class LiveVoiceSession:
             )
 
             now = time.perf_counter()
+            window_max_send = max(window_max_send, now - arrived_at)
             if now - last_report_at >= 5.0:
                 elapsed = now - started_at
+                window_seconds = now - last_report_at
                 expected = INPUT_SAMPLE_RATE_HZ * 2  # 16-bit mono
+                # bytes_per_sec is the average since the session began; window_bytes_per_sec is only these last
+                # seconds, so a stall in the middle of a long sentence is not averaged away.
                 self._log_timing(
                     "VOICE_AUDIO_RATE",
                     f"bytes_per_sec={int(total_bytes / elapsed)} expected={expected} "
-                    f"elapsed_s={elapsed:.1f} peak={window_peak} loud_chunks={loud_chunks}/{window_chunks}",
+                    f"elapsed_s={elapsed:.1f} peak={window_peak} loud_chunks={loud_chunks}/{window_chunks} "
+                    f"window_bytes_per_sec={int(window_bytes / window_seconds)} "
+                    f"max_gap_ms={int(window_max_gap * 1000)} max_send_ms={int(window_max_send * 1000)}",
                 )
                 last_report_at = now
                 window_peak = 0
                 window_chunks = 0
                 loud_chunks = 0
+                window_bytes = 0
+                window_max_gap = 0.0
+                window_max_send = 0.0
 
     async def _drain(self, session: Any) -> AsyncIterator[VoiceEvent]:
         while True:
@@ -367,21 +394,36 @@ class LiveVoiceSession:
                             f"seconds_after_last_user_speech={time.perf_counter() - self._last_user_speech_at:.1f}",
                         )
                         self._last_user_speech_at = None
+                    if self._tool_response_sent_at is not None:
+                        # After a tool the wait is the model's again: how long it took to start speaking about it.
+                        self._log_timing(
+                            "VOICE_POST_TOOL_LATENCY",
+                            f"seconds_after_tool_response={time.perf_counter() - self._tool_response_sent_at:.2f}",
+                        )
+                        self._tool_response_sent_at = None
                     yield VoiceEvent(type="audio", data=response.data)
 
                 if response.tool_call:
                     for fc in response.tool_call.function_calls:
                         mj_name = gemini_name_to_mj(fc.name)
                         request_id = self._next_request_id()
-                        self._log_timing("VOICE_TOOL_CALL", f"tool={mj_name} args={fc.args!r}")
+                        heard_ago = (
+                            f" seconds_after_last_user_speech={time.perf_counter() - self._last_user_speech_at:.2f}"
+                            if self._last_user_speech_at is not None
+                            else ""
+                        )
+                        self._log_timing("VOICE_TOOL_CALL", f"tool={mj_name} args={fc.args!r}{heard_ago}")
                         yield VoiceEvent(
                             type="tool_status",
                             detail={"phase": "started", "tool": mj_name, "args": fc.args or {}},
                         )
+                        tool_started_at = time.perf_counter()
                         result = await execute_voice_tool_call(fc.name, fc.args or {}, self.session_id, request_id)
+                        tool_seconds = time.perf_counter() - tool_started_at
                         self._log_timing(
                             "VOICE_TOOL_RESULT",
-                            f"tool={mj_name} status={result.status.value} summary={result.summary!r}",
+                            f"tool={mj_name} status={result.status.value} summary={result.summary!r} "
+                            f"seconds={tool_seconds:.2f}",
                         )
                         yield VoiceEvent(
                             type="tool_status",
@@ -397,9 +439,15 @@ class LiveVoiceSession:
                                 types.FunctionResponse(id=fc.id, name=fc.name, response=_tool_result_payload(result))
                             ]
                         )
+                        self._tool_response_sent_at = time.perf_counter()
 
                 if response.tool_call_cancellation:
                     logger.info("Live cancelled in-flight tool call(s): %s", response.tool_call_cancellation.ids)
+
+                usage = getattr(response, "usage_metadata", None)
+                total_tokens = getattr(usage, "total_token_count", None) if usage else None
+                if total_tokens:
+                    self._last_total_tokens = total_tokens
 
                 sc = response.server_content
                 if sc:
@@ -416,6 +464,8 @@ class LiveVoiceSession:
                         self._log_timing("VOICE_USER_SPEECH", f"text={sc.input_transcription.text!r}")
                         yield VoiceEvent(type="transcript_user", text=sc.input_transcription.text)
                     if sc.turn_complete:
+                        if self._last_total_tokens is not None:
+                            self._log_timing("VOICE_TURN_TOKENS", f"total={self._last_total_tokens}")
                         if self._pending_user_transcript:
                             full_text = "".join(self._pending_user_transcript)
                             self._pending_user_transcript = []

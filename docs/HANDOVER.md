@@ -349,6 +349,30 @@ confirmed: the rules cannot be read from outside.
   it is not listening); and capturing the microphone outside WebView2 (Rust or the engine) as a
   way round, which would probably meet the same refusal in `mj-desktop.exe` or `python.exe`.
 
+### 5.5 A slow voice reply: read the session log before changing anything
+
+Voice is Gemini Live (`gemini-2.5-flash-native-audio-latest`), so the time from "stopped talking" to the first audio is
+the end-of-speech wait (`silence_duration_ms`, 200 ms here) plus the network plus the model. Expect roughly a second,
+not 300 ms; a reply well beyond that is worth chasing. The engine already writes what is needed to `logs/session.log`
+(relative to where the engine runs, the repo root):
+
+- `VOICE_REPLY_LATENCY` - seconds from the last words Live heard to the first reply audio.
+- `VOICE_TOOL_CALL` (with `seconds_after_last_user_speech` when known) and `VOICE_TOOL_RESULT ... seconds=` - when Live
+  asked for a tool and how long MJ took to run it; `VOICE_POST_TOOL_LATENCY` - how long Live then took to start speaking
+  about the result.
+- `VOICE_AUDIO_RATE`, every 5 s - `window_bytes_per_sec` against `expected` (32000), `max_gap_ms` (the longest wait
+  between two microphone chunks; about 85 ms is normal at 48 kHz) and `max_send_ms`. A rate under `expected`, or a gap of
+  hundreds of milliseconds, means the desktop page delivers its microphone late. The likely suspects, not yet measured:
+  capture is a `ScriptProcessorNode`, which runs on the page's main thread, and `pnpm tauri dev` is an unoptimised
+  build under React StrictMode with the particle sphere animating. A large `max_send_ms` means handing audio to Live is
+  slow. `peak` and `loud_chunks` show whether room noise could be keeping end-of-speech from being detected.
+- `VOICE_TURN_TOKENS` - tokens in the whole conversation. It starts at the size of the 51 tool declarations (~15k
+  tokens according to `llm_tools.py`; the 19-tool text-chat catalogue is about 9.6k characters) and grows with
+  everything said.
+
+Not measured, so not changed: whether fewer tool declarations, a smaller chunk size, context compression or another
+Live model moves these numbers. They are experiments to run against these lines, not fixes.
+
 ---
 
 ## 6. Conventions that are enforced by review, not by tooling
