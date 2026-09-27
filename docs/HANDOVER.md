@@ -465,8 +465,30 @@ not 300 ms; a reply well beyond that is worth chasing. The engine already writes
   tokens according to `llm_tools.py`; the 19-tool text-chat catalogue is about 9.6k characters) and grows with
   everything said.
 
-Not measured, so not changed: whether fewer tool declarations, a smaller chunk size, context compression or another
-Live model moves these numbers. They are experiments to run against these lines, not fixes.
+**What the first real log showed (2026-09-26, a PC, earbuds, every session slow from its first minute).** The path to
+Google was healthy: 32.1 to 32.2 KB/s against 32000, `max_gap_ms` 165 to 252, `max_send_ms` 0 to 2, so not a busy page,
+not a late microphone, not the hand-over to Live; tokens stayed at 4.3k to 5.0k. But `VOICE_REPLY_LATENCY` (1.1 s and
+1.9 s) only counted from Live's last *transcript*, and the transcripts themselves were late: the loud audio windows at
+20:43:32 and 20:44:34 were transcribed at 20:44:22 and 20:45:39, 47 s and 64 s later, and the session then died with
+`1011 None. Internal error occurred.` right after a `<noise>` transcript, about five minutes in. So the wait is in Live
+(or the connection to it), before the first word is heard, and the old lines could not show it. Added in response:
+
+- `VOICE_REPLY_LATENCY` now also has `seconds_after_speech_end`, counted from the last speech-like sound the audio pump
+  heard (a chunk peaking over `TURN_SPEECH_PEAK`, 2000), which is what the user really waits; `VOICE_USER_SPEECH_LAG` -
+  the same count up to Live's first transcript of a turn; `VOICE_LIVE_VAD` - what Live's own voice activity detection
+  says (start or end, and `audio_offset` in the audio stream) next to how far into the session it said so, if the API
+  sends it at all; `VOICE_SESSION_FAILED` - the exception, the seconds the session lived and the tokens it had carried
+  (until now a dead session left nothing in the log, only in the UI).
+- The first experiment, on by default: 0.8 s after the speech-like sound stops, the pump sends
+  `audio_stream_end=True`, "the stream has paused", so that Live answers what it has instead of waiting for its own
+  decision; the stream simply carries on, which reopens it (`VOICE_FLUSH quiet_ms=...` in the log). Switch it off with
+  `VOICE_FLUSH_AFTER_SPEECH=false` in `.env`. Read it as: after a `VOICE_FLUSH`, `VOICE_USER_SPEECH_LAG` should be a
+  second or two. If it is still tens of seconds, the wait is not Live's end-of-speech decision, and the next
+  experiments are another model (`AI_VOICE_MODEL=gemini-3.8-live`, opt-in, no `thinking_config` is sent to a Gemini 3
+  model) and, for the 1011, reconnecting with Live's session resumption - neither is built.
+
+Still not measured, so not changed: whether fewer tool declarations, a smaller chunk size or context compression moves
+these numbers. They are experiments to run against these lines, not fixes.
 
 ---
 

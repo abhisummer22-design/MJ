@@ -47,6 +47,14 @@ INPUT_SAMPLE_RATE_HZ = 16000
 # speech peaks in the thousands. Used only for diagnostic logging, never for gating.
 SPEECH_PEAK_THRESHOLD = 500
 
+# A chunk peaking above this is speech-like: room noise (peaks of a few hundred) and a click of the mouse or the
+# keyboard stay under it, real speech through the browser's own gain control is well over it. A short run of such
+# chunks means the user is talking; the flush below waits for the end of that run.
+TURN_SPEECH_PEAK = 2000
+SPEECH_OPEN_SCORE = 3
+# How long after the last speech-like chunk the stream is told that it has paused (see _pump_audio_in).
+FLUSH_QUIET_SECONDS = 0.8
+
 # Kept short deliberately: a long system_instruction is paid as prefill cost on every
 # turn (measured live, ~600ms difference vs a two-line instruction). Tool descriptions
 # live in the function declarations themselves, not here.
@@ -152,6 +160,15 @@ class LiveVoiceSession:
         # Tokens Live last reported for the whole conversation (tool declarations plus everything said so far). The
         # context a turn is answered from grows with the conversation, so this is logged with each finished turn.
         self._last_total_tokens: int | None = None
+        # Voice model: AI_VOICE_MODEL when it is set, else VOICE_MODEL. A Gemini 3 Live model takes no thinking_config.
+        self._model = (getattr(self._settings, "AI_VOICE_MODEL", None) or "").strip() or VOICE_MODEL
+        # When run() began, for "how far into the session" in the log.
+        self._started_at: float | None = None
+        # When the user last stopped making speech-like sound, as the audio pump hears it (the time of the last such
+        # chunk), until the first reply audio comes. Everything Live takes to answer is measured from here, because
+        # Live's own transcript of the speech can itself arrive late, which measuring from it would hide.
+        self._speech_ended_at: float | None = None
+        self._speech_lag_logged = False
 
     def _next_request_id(self) -> str:
         self._request_counter += 1
@@ -223,6 +240,28 @@ class LiveVoiceSession:
         """
         log_session_activity(session_id=self.session_id, event=event, details=details)
 
+    def _log_live_vad(self, response: Any) -> None:
+        """Log what Live's own voice activity detection reports, when it reports anything.
+
+        Where in the audio Live heard speech start and stop, written next to how far into the session it said so: the
+        difference between the two is how far behind real time Live is listening.
+        """
+        for name, kind_field in (
+            ("voice_activity", "voice_activity_type"),
+            ("voice_activity_detection_signal", "vad_signal_type"),
+        ):
+            signal = getattr(response, name, None)
+            kind = getattr(signal, kind_field, None) if signal is not None else None
+            if kind is None:
+                continue
+            since = (
+                f" session_seconds={time.perf_counter() - self._started_at:.1f}" if self._started_at is not None else ""
+            )
+            self._log_timing(
+                "VOICE_LIVE_VAD",
+                f"type={getattr(kind, 'value', kind)} audio_offset={getattr(signal, 'audio_offset', None)}{since}",
+            )
+
     def _build_config(
         self,
         memory_context: list[dict[str, Any]] | None = None,
@@ -230,6 +269,10 @@ class LiveVoiceSession:
     ) -> types.LiveConnectConfig:
         declarations = build_function_declarations(get_default_tool_registry())
         prefs = preferences or UserPreferences()
+        # thinking_budget=0 is measured on the 2.5 native audio model; a Gemini 3 Live model does not take it.
+        thinking: dict[str, Any] = {}
+        if not self._model.startswith("gemini-3"):
+            thinking["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
@@ -243,7 +286,7 @@ class LiveVoiceSession:
                 + _format_memory_block(memory_context or [])
             ),
             tools=[types.Tool(function_declarations=declarations)],
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            **thinking,
             output_audio_transcription=types.AudioTranscriptionConfig(),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             # Real production logs (VOICE_REPLY_LATENCY) showed a 2.5-2.7s median from last
@@ -275,9 +318,11 @@ class LiveVoiceSession:
         memory_context = await self._fetch_memory_context()
         preferences = await self._fetch_preferences()
         config = self._build_config(memory_context, preferences)
+        started_at = time.perf_counter()
+        self._started_at = started_at
 
         try:
-            async with client.aio.live.connect(model=VOICE_MODEL, config=config) as session:
+            async with client.aio.live.connect(model=self._model, config=config) as session:
                 pump_task = asyncio.create_task(self._pump_audio_in(session, incoming_audio))
                 drain_gen = self._drain(session)
                 try:
@@ -292,6 +337,13 @@ class LiveVoiceSession:
                         await asyncio.wait(self._background_tasks, timeout=5.0)
         except Exception as exc:
             logger.exception("Live voice session failed")
+            # Also to the session log: the line above goes to stdout, which the desktop app discards, and this is the
+            # only place to see when a session died and how much of a conversation it had carried.
+            self._log_timing(
+                "VOICE_SESSION_FAILED",
+                f"type={type(exc).__name__} message={str(exc)!r} "
+                f"session_seconds={time.perf_counter() - started_at:.1f} tokens={self._last_total_tokens}",
+            )
             yield VoiceEvent(type="error", detail={"code": "VOICE_SESSION_FAILED", "message": str(exc)})
 
     async def _drain_until_pump_ends(
@@ -356,6 +408,16 @@ class LiveVoiceSession:
         window_max_gap = 0.0
         window_max_send = 0.0
 
+        # The pump also listens for the end of the user's speech, so that it can say so to Live. Live decides for
+        # itself when a turn is over (its VAD), and on a real PC that decision has been seen to come a minute after
+        # the words (a session whose transcripts arrived 47 s and then 64 s after the loud audio that had been sent,
+        # with the audio path itself in perfect health). `speech_score` rises with each speech-like chunk and falls
+        # with each quiet one, so a click is not speech and a pause between two words does not end it.
+        speech_score = 0
+        speech_open = False
+        last_speech_at: float | None = None
+        flush_enabled = bool(getattr(self._settings, "VOICE_FLUSH_AFTER_SPEECH", True))
+
         async for chunk in incoming_audio:
             arrived_at = time.perf_counter()
             if last_arrival_at is not None:
@@ -371,6 +433,13 @@ class LiveVoiceSession:
                 window_chunks += 1
                 if peak >= SPEECH_PEAK_THRESHOLD:
                     loud_chunks += 1
+                if peak >= TURN_SPEECH_PEAK:
+                    speech_score = min(speech_score + 1, 8)
+                    last_speech_at = arrived_at
+                    if speech_score >= SPEECH_OPEN_SCORE:
+                        speech_open = True
+                else:
+                    speech_score = max(speech_score - 1, 0)
 
             await session.send_realtime_input(
                 audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={INPUT_SAMPLE_RATE_HZ}")
@@ -378,6 +447,17 @@ class LiveVoiceSession:
 
             now = time.perf_counter()
             window_max_send = max(window_max_send, now - arrived_at)
+            if speech_open and last_speech_at is not None and now - last_speech_at >= FLUSH_QUIET_SECONDS:
+                speech_open = False
+                speech_score = 0
+                # From here on, how long Live takes to answer is counted from the last speech-like sound.
+                self._speech_ended_at = last_speech_at
+                self._speech_lag_logged = False
+                if flush_enabled:
+                    # "The audio stream has paused": Live answers what it has instead of waiting for its own decision
+                    # that the turn is over. The stream simply carries on afterwards, which reopens it.
+                    await session.send_realtime_input(audio_stream_end=True)
+                    self._log_timing("VOICE_FLUSH", f"quiet_ms={int((now - last_speech_at) * 1000)}")
             if now - last_report_at >= 5.0:
                 elapsed = now - started_at
                 window_seconds = now - last_report_at
@@ -403,13 +483,20 @@ class LiveVoiceSession:
         while True:
             async for response in session.receive():
                 if response.data:
-                    if self._last_user_speech_at is not None:
-                        # The gap the user actually experiences: they stop talking, then wait.
-                        self._log_timing(
-                            "VOICE_REPLY_LATENCY",
-                            f"seconds_after_last_user_speech={time.perf_counter() - self._last_user_speech_at:.1f}",
-                        )
+                    if self._last_user_speech_at is not None or self._speech_ended_at is not None:
+                        # The gap the user actually experiences: they stop talking, then wait. It is counted from
+                        # Live's last transcript of them and, separately, from the last speech-like sound the pump
+                        # heard: when Live is slow to hear a turn its transcript comes late too, so only the second
+                        # one says how long the user really waited.
+                        heard_at = time.perf_counter()
+                        gaps: list[str] = []
+                        if self._last_user_speech_at is not None:
+                            gaps.append(f"seconds_after_last_user_speech={heard_at - self._last_user_speech_at:.1f}")
+                        if self._speech_ended_at is not None:
+                            gaps.append(f"seconds_after_speech_end={heard_at - self._speech_ended_at:.1f}")
+                        self._log_timing("VOICE_REPLY_LATENCY", " ".join(gaps))
                         self._last_user_speech_at = None
+                        self._speech_ended_at = None
                     if self._tool_response_sent_at is not None:
                         # After a tool the wait is the model's again: how long it took to start speaking about it.
                         self._log_timing(
@@ -465,6 +552,8 @@ class LiveVoiceSession:
                 if total_tokens:
                     self._last_total_tokens = total_tokens
 
+                self._log_live_vad(response)
+
                 sc = response.server_content
                 if sc:
                     if sc.interrupted:
@@ -476,6 +565,15 @@ class LiveVoiceSession:
                         # Last time Live reported hearing the user - the closest signal we
                         # have to "they stopped talking here".
                         self._last_user_speech_at = time.perf_counter()
+                        if self._speech_ended_at is not None and not self._speech_lag_logged:
+                            # The first word of a turn Live has heard, counted from the end of the user's sound: a
+                            # session that hears its user a minute late shows up here even when the reply itself is
+                            # prompt once Live gets going.
+                            self._speech_lag_logged = True
+                            self._log_timing(
+                                "VOICE_USER_SPEECH_LAG",
+                                f"seconds_after_speech_end={self._last_user_speech_at - self._speech_ended_at:.1f}",
+                            )
                         self._pending_user_transcript.append(sc.input_transcription.text)
                         self._log_timing("VOICE_USER_SPEECH", f"text={sc.input_transcription.text!r}")
                         yield VoiceEvent(type="transcript_user", text=sc.input_transcription.text)

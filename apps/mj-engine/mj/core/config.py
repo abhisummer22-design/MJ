@@ -122,6 +122,24 @@ class Settings(BaseSettings):
         ),
     )
 
+    AI_VOICE_MODEL: str | None = Field(
+        default=None,
+        description=(
+            "Gemini Live model for voice mode. Empty keeps mj.voice.live_session.VOICE_MODEL "
+            "(gemini-2.5-flash-native-audio-latest), which the voice latency was tuned on. A Gemini 3 Live model "
+            "(gemini-3.8-live) is an experiment: it is sent no thinking_config and its latency has to be measured "
+            "again."
+        ),
+    )
+    VOICE_FLUSH_AFTER_SPEECH: bool = Field(
+        default=True,
+        description=(
+            "Tell Gemini Live that the audio stream has paused once the user has stopped speaking, so that it "
+            "answers at once instead of waiting for its own end-of-speech decision. False leaves that decision "
+            "to Live's voice activity detection alone."
+        ),
+    )
+
     AI_PROVIDER_ORDER: str = Field(
         default="primary,groq,gemini",
         description=(
