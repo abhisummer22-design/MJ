@@ -230,6 +230,7 @@ Switch the header's orb style to **Voice Core** (the classic sphere does not cha
 - [ ] The sides are now **hills**: glowing particle mountain ranges (up to 3 layers, jagged peaks, a bright cyan ridge line on each) reaching to the edges, with **no gold lightning on them**. While MJ speaks the ridges lift with the voice
 - [ ] Gear panel, new **HILLS** section: **Height** at 0 hides the hills, **Layers** 1 to 3, **Particle density** and **Ridge glow** each visibly work. The old Wing lightning slider, Lightning glow slider and Wing lightning color row are gone. The **Hills** color row recolors them, and the themes follow
 - [ ] Stop the engine: the figure scatters into particles and the arcs, the orb and the hills fade away with it. Start it again and they come back
+- [ ] The head/neck/shoulders are **not** a cloud of dots any more: a single clean outline traces the silhouette (written 2026-09-27, not run yet). Only the face still has a small particle cluster, under the face glow. The outline fades in as the figure assembles, in the **Outline** color from the color section
 
 ---
 

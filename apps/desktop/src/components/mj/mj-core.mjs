@@ -23,6 +23,9 @@
  *     cyan ridge line on each, particles thinning out below it) that lift with the voice. They carry no lightning,
  *     so the wing lightning and its `bolts`, `boltGlow` and `boltColor` settings are gone. `wingH` keeps its name
  *     but is the hills' height (0 hides them), and `wingColor` colours them.
+ *   - The head/neck/shoulders silhouette is no longer filled with particles: it is one traced outline (`rimColor`),
+ *     the same shape (`headW`/`headH`/`shoulderW`/... still define it) but as a line, like the hills' ridge line.
+ *     The face keeps its own small particle cluster, under the face core light.
  */
 (function (root) {
   'use strict';
@@ -247,22 +250,30 @@
         return { sx, sy, ph: R() * 6.283, fq: 0.5 + R(), dl: clamp01(dl), cv: (R() - 0.5) * 140 };
       };
 
+      // Only the face keeps its particles (the small bright cluster the face-core light sits on): the silhouette
+      // itself is traced as a line below (this.bodyLine, drawn in frame()), not filled with dots - see header.
       const fig = []; const gap = C.lineGap;
       for (let y = HY - RY + 2; y <= H + 12; y += gap) {
         const hw = halfW(y); if (hw < 4) continue;
         const reg = y < HY + RY * 0.85 ? 0 : 1; const step = (reg ? 5 : 4) * Math.max(0.8, gap / 6);
         for (let x = -hw; x <= hw; x += step) {
           if (R() < 0.12) continue;
-          const u = x / hw; const e = Math.abs(u);
+          const u = x / hw;
           const bx = CX + x + (R() - 0.5) * 1.2;
           const by = y + (reg ? 16 : 5) * u * u + (R() - 0.5) * 1.2;
           const dx = bx - CX, dy = by - (HY + 10); const r = Math.hypot(dx, dy * 0.9);
-          let b;
-          if (reg === 0 && r < faceR && R() < 0.9) b = 3; else if (e > 0.88) b = 0; else if (e > 0.6 || R() < 0.2) b = 1; else b = 2;
-          fig.push(Object.assign({ bx, by, dx, dy, r, reg, b, w: Math.max(0, 1 - r / 420), wx: by * 0.04, wy: bx * 0.05, rp: r * 0.07 }, scat(r / 520 + R() * 0.25)));
+          const isFace = reg === 0 && r < faceR && R() < 0.9;
+          const particle = Object.assign({ bx, by, dx, dy, r, reg, b: 3, w: Math.max(0, 1 - r / 420), wx: by * 0.04, wy: bx * 0.05, rp: r * 0.07 }, scat(r / 520 + R() * 0.25));
+          if (isFace) fig.push(particle);
         }
       }
       this.fig = fig;
+
+      // Body outline: one continuous line along the same silhouette (halfW) that used to be filled with particles -
+      // up the left side, over the top of the head, down the right side. Sampled every 4 units; drawn in frame().
+      const bodyLine = [];
+      for (let y = HY - RY + 2; y <= H + 12; y += 4) bodyLine.push({ y, hw: halfW(y) });
+      this.bodyLine = bodyLine;
 
       const fuzz = [];
       const nh = Math.round(1100 * C.fuzz), ns = Math.round(520 * C.fuzz);
@@ -653,8 +664,23 @@
         }
       }
 
-      // ---- figure
-      const fp = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      // ---- body outline: one traced line along the silhouette (halfW), where particles used to fill/rim it.
+      // Fades in as the figure assembles - the same language the hills' ridge line uses.
+      const bodyA = clamp01((A - 0.6) / 0.4) * (0.6 + 0.4 * glow);
+      if (bodyA > 0.01 && this.bodyLine.length) {
+        const bp = new Path2D(), bl = this.bodyLine;
+        for (let i = bl.length - 1; i >= 0; i--) {
+          const x = CX - bl[i].hw, y = bl[i].y;
+          if (i === bl.length - 1) bp.moveTo(x, y); else bp.lineTo(x, y);
+        }
+        for (let i = 0; i < bl.length; i++) bp.lineTo(CX + bl[i].hw, bl[i].y); // continues over the head, down the right
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = C.rimColor;
+        ctx.globalAlpha = Math.min(1, 0.12 * bodyA); ctx.lineWidth = 6; ctx.stroke(bp);
+        ctx.globalAlpha = Math.min(1, 0.9 * bodyA); ctx.lineWidth = 1.6; ctx.stroke(bp);
+      }
+
+      // ---- face: the small bright particle cluster the face-core light (below) sits on
+      const facePts = new Path2D();
       const rot = th > 0.01; const rr = 150 * (RX / 108);
       const fig = this.fig;
       const t6 = t * 6, t13 = t * 1.3, t17 = t * 1.7, t16 = t * 1.6, wob = 0.8 * (1 + E * 2), rip = talk * 5, ps = 1.6 * sz;
@@ -669,7 +695,7 @@
         if (rip > 0.001) y += Math.sin(p.rp - t6) * rip * p.w;
         x += Math.sin(t13 + p.wx) * wob;
         y += Math.sin(t17 + p.wy) * 0.6;
-        M(p, x, y); fp[p.b].rect(mx, my, ps, ps);
+        M(p, x, y); facePts.rect(mx, my, ps, ps);
       }
       const fz = new Path2D(); const fuzz = this.fuzz; const fzs = 1.3 * sz, fzr = 1 + E * 2;
       for (let i = 0; i < fuzz.length; i += st) {
@@ -679,11 +705,8 @@
         else M(f, CX + f.side * f.hw * (1 + prog * 0.12), f.y - prog * 8);
         fz.rect(mx, my, fzs, fzs);
       }
-      ctx.globalAlpha = 0.32 + E * 0.2; ctx.fillStyle = C.bodyColor; ctx.fill(fp[2]);
-      ctx.globalAlpha = 0.7; ctx.fill(fp[1]);
-      ctx.globalAlpha = 0.5; ctx.fill(fz);
-      ctx.globalAlpha = 0.85; ctx.fillStyle = C.rimColor; ctx.fill(fp[0]);
-      ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright) * glow; ctx.fillStyle = C.coreColor; ctx.fill(fp[3]);
+      ctx.globalAlpha = 0.5; ctx.fillStyle = C.bodyColor; ctx.fill(fz);
+      ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright) * glow; ctx.fillStyle = C.coreColor; ctx.fill(facePts);
 
       // ---- chest arcs (they grow in once the figure has formed)
       const vA = clamp01((A - 0.55) / 0.45);

@@ -362,6 +362,15 @@ mockups and sent a reference picture:
   where the orb stands. With this orb style `mj-orb.css` moves them to the top centre, just under the orb's own header
   (`top: 5rem`), keyed on a new `data-orb-style` attribute of the stage so it does not wait for the lazy chunk; the
   classic sphere is unchanged. To undo it, delete that one rule and lower "Orb height" so the orb clears the pill.
+- **Body outline (written 2026-09-27, not yet seen).** The head/neck/shoulders were a dense particle fill with a
+  brighter "rim" class near the edge implying a boundary; on the user's word ("make the human shape from a border
+  line, not particles" - a blue line drawn over a screenshot, then a choice between "line + particles" and "line
+  only") the fill and rim classes are gone, replaced by one traced outline: `build()` samples `halfW(y)` every 4 units
+  from the top of the head to the bottom of the scene into `this.bodyLine`, and `frame()` strokes it as a single open
+  path (up the left side, over the top of the head, down the right - the same two-pass soft-then-crisp stroke the
+  hills' ridge line uses) in `rimColor`, fading in as the figure assembles. The face keeps its own small particle
+  cluster under the face core light (`this.fig` now holds only that). `headW`/`headH`/`shoulderW`/... still define the
+  shape; only how it is drawn changed.
 
 No automated test covers the drawing: jsdom has no canvas, and the dashboard tests replace the engine with a stub. Not
 run, so look at it on the PC (checklist section 26). The arcs' curve was fitted by eye to the user's red drawing; if it
