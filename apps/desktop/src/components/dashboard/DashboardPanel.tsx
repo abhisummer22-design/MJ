@@ -64,6 +64,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
 
   const [history, setHistory] = useState<string[]>([]);
   const [uptime, setUptime] = useState("00:00:00");
+  const [readoutsCollapsed, setReadoutsCollapsed] = useState(false);
   const openedAtRef = useRef<number>(Date.now());
 
   useEffect(() => {
@@ -97,7 +98,12 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
         <div
           ref={bodyRef}
           className="dashboard-body"
-          style={{ "--chat-width": `${chatWidth}px` } as React.CSSProperties}
+          style={
+            {
+              "--chat-width": `${chatWidth}px`,
+              "--readouts-width": readoutsCollapsed ? "40px" : "300px",
+            } as React.CSSProperties
+          }
         >
           {/* LEFT COLUMN: Chat & Input */}
           <div className="dashboard-chat-column dashboard-chat">
@@ -168,84 +174,112 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
           </div>
 
           {/* RIGHT COLUMN: State, Work, Memory, Timeline */}
-          <aside className="dashboard-readouts">
-            <section className="dashboard-card">
-              <h3 className="dashboard-card-title">STATE</h3>
-              <dl className="dashboard-metrics">
-                <div className="dashboard-metric">
-                  <dt>Status</dt>
-                  <dd className={`dashboard-value dashboard-value-${activity}`}>{profile.label}</dd>
-                </div>
-                <div className="dashboard-metric">
-                  <dt>Detail</dt>
-                  <dd className="dashboard-value">{reason}</dd>
-                </div>
-                <div className="dashboard-metric">
-                  <dt>Engine</dt>
-                  <dd className="dashboard-value">
-                    {backendInfo?.status ?? (activity === "offline" ? "unreachable" : "—")}
-                  </dd>
-                </div>
-              </dl>
-            </section>
+          <aside className="dashboard-readouts" data-collapsed={readoutsCollapsed}>
+            <button
+              type="button"
+              className="dashboard-readouts-toggle"
+              onClick={() => setReadoutsCollapsed((prev) => !prev)}
+              aria-expanded={!readoutsCollapsed}
+              aria-label={readoutsCollapsed ? "Show activity details" : "Hide activity details"}
+              title={readoutsCollapsed ? "Show activity details" : "Hide activity details"}
+              data-testid="dashboard-readouts-toggle"
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path
+                  d="M10 3 L5 8 L10 13"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {!readoutsCollapsed && (
+              <>
+                <section className="dashboard-card">
+                  <h3 className="dashboard-card-title">STATE</h3>
+                  <dl className="dashboard-metrics">
+                    <div className="dashboard-metric">
+                      <dt>Status</dt>
+                      <dd className={`dashboard-value dashboard-value-${activity}`}>{profile.label}</dd>
+                    </div>
+                    <div className="dashboard-metric">
+                      <dt>Detail</dt>
+                      <dd className="dashboard-value">{reason}</dd>
+                    </div>
+                    <div className="dashboard-metric">
+                      <dt>Engine</dt>
+                      <dd className="dashboard-value">
+                        {backendInfo?.status ?? (activity === "offline" ? "unreachable" : "—")}
+                      </dd>
+                    </div>
+                  </dl>
+                </section>
 
-            <section className="dashboard-card">
-              <h3 className="dashboard-card-title">WORK</h3>
-              <dl className="dashboard-metrics">
-                <div className="dashboard-metric">
-                  <dt>Active task</dt>
-                  <dd className="dashboard-value">{taskLabel ?? "none"}</dd>
-                </div>
-                <div className="dashboard-metric">
-                  <dt>Steps</dt>
-                  <dd className="dashboard-value">
-                    {taskProgress ? `${taskProgress.completed}/${taskProgress.total}` : "—"}
-                  </dd>
-                </div>
-                <div className="dashboard-metric">
-                  <dt>Awaiting approval</dt>
-                  <dd className={pendingConfirmations > 0 ? "dashboard-value dashboard-value-alert" : "dashboard-value"}>
-                    {pendingConfirmations}
-                  </dd>
-                </div>
-                <div className="dashboard-metric">
-                  <dt>Messages</dt>
-                  <dd className="dashboard-value">{messageCount}</dd>
-                </div>
-              </dl>
-              {taskProgress && (
-                <div className="dashboard-progress" aria-hidden="true">
-                  <span
-                    className="dashboard-progress-fill"
-                    style={{ width: `${Math.round((taskProgress.completed / taskProgress.total) * 100)}%` }}
-                  />
-                </div>
-              )}
-            </section>
+                <section className="dashboard-card">
+                  <h3 className="dashboard-card-title">WORK</h3>
+                  <dl className="dashboard-metrics">
+                    <div className="dashboard-metric">
+                      <dt>Active task</dt>
+                      <dd className="dashboard-value">{taskLabel ?? "none"}</dd>
+                    </div>
+                    <div className="dashboard-metric">
+                      <dt>Steps</dt>
+                      <dd className="dashboard-value">
+                        {taskProgress ? `${taskProgress.completed}/${taskProgress.total}` : "—"}
+                      </dd>
+                    </div>
+                    <div className="dashboard-metric">
+                      <dt>Awaiting approval</dt>
+                      <dd
+                        className={
+                          pendingConfirmations > 0 ? "dashboard-value dashboard-value-alert" : "dashboard-value"
+                        }
+                      >
+                        {pendingConfirmations}
+                      </dd>
+                    </div>
+                    <div className="dashboard-metric">
+                      <dt>Messages</dt>
+                      <dd className="dashboard-value">{messageCount}</dd>
+                    </div>
+                  </dl>
+                  {taskProgress && (
+                    <div className="dashboard-progress" aria-hidden="true">
+                      <span
+                        className="dashboard-progress-fill"
+                        style={{ width: `${Math.round((taskProgress.completed / taskProgress.total) * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                </section>
 
-            <MemorySnippetsCard />
+                <MemorySnippetsCard />
 
-            <section className="dashboard-card">
-              <h3 className="dashboard-card-title">TIMELINE</h3>
-              <div className="dashboard-history" aria-hidden="true">
-                {history.map((state, index) => (
-                  <span key={`${state}-${index}`} className={`dashboard-history-bar dashboard-history-${state}`} />
-                ))}
-                {history.length === 0 && <span className="dashboard-history-empty">collecting…</span>}
-              </div>
-              <p className="dashboard-history-legend">
-                <span className="dashboard-legend-item dashboard-history-idle" /> idle
-                <span className="dashboard-legend-item dashboard-history-thinking" /> thinking
-                <span className="dashboard-legend-item dashboard-history-speaking" /> speaking
-                <span className="dashboard-legend-item dashboard-history-offline" /> offline
-              </p>
-            </section>
+                <section className="dashboard-card">
+                  <h3 className="dashboard-card-title">TIMELINE</h3>
+                  <div className="dashboard-history" aria-hidden="true">
+                    {history.map((state, index) => (
+                      <span key={`${state}-${index}`} className={`dashboard-history-bar dashboard-history-${state}`} />
+                    ))}
+                    {history.length === 0 && <span className="dashboard-history-empty">collecting…</span>}
+                  </div>
+                  <p className="dashboard-history-legend">
+                    <span className="dashboard-legend-item dashboard-history-idle" /> idle
+                    <span className="dashboard-legend-item dashboard-history-thinking" /> thinking
+                    <span className="dashboard-legend-item dashboard-history-speaking" /> speaking
+                    <span className="dashboard-legend-item dashboard-history-offline" /> offline
+                  </p>
+                </section>
 
-            {lastError && (
-              <section className="dashboard-card dashboard-card-error">
-                <h3 className="dashboard-card-title">LAST ERROR</h3>
-                <p className="dashboard-error-text">{lastError}</p>
-              </section>
+                {lastError && (
+                  <section className="dashboard-card dashboard-card-error">
+                    <h3 className="dashboard-card-title">LAST ERROR</h3>
+                    <p className="dashboard-error-text">{lastError}</p>
+                  </section>
+                )}
+              </>
             )}
           </aside>
         </div>

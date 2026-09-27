@@ -99,7 +99,7 @@
   z-index: 2;
   flex: 1;
   display: grid;
-  grid-template-columns: var(--chat-width, 380px) 6px minmax(350px, 1fr) 300px;
+  grid-template-columns: var(--chat-width, 380px) 6px minmax(350px, 1fr) var(--readouts-width, 300px);
   grid-template-rows: 1fr;
   min-height: 0;
   height: 100%;
@@ -325,8 +325,45 @@
   background: rgba(3, 8, 18, 0.6);
   height: 100%;
   min-height: 0;
-  width: 300px;
+  width: var(--readouts-width, 300px);
   box-sizing: border-box;
+  transition: width 220ms ease, padding 220ms ease;
+}
+
+/* Collapsed: only the toggle button stays, so there is always a way back in. */
+.dashboard-readouts[data-collapsed="true"] {
+  padding: 0.65rem 0.3rem;
+  overflow-y: hidden;
+}
+
+.dashboard-readouts-toggle {
+  align-self: flex-start;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid #16324f;
+  border-radius: 6px;
+  background: rgba(6, 13, 26, 0.85);
+  color: #38bdf8;
+  cursor: pointer;
+}
+
+.dashboard-readouts-toggle:hover {
+  border-color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.35);
+}
+
+.dashboard-readouts-toggle svg {
+  display: block;
+  transition: transform 220ms ease;
+}
+
+.dashboard-readouts[data-collapsed="true"] .dashboard-readouts-toggle svg {
+  transform: rotate(180deg);
 }
 
 .dashboard-card {
