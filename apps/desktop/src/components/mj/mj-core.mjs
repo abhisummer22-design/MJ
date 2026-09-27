@@ -715,7 +715,7 @@
       // "fully assembled" moment (the user's word: the line, not the particles, should wait for that).
       const bodyA = clamp01((A - 0.95) / 0.05) * (0.6 + 0.4 * glow);
       if (bodyA > 0.01 && this.bodyLine.length) {
-        const bl = this.bodyLine, headCut = G.headBottomY;
+        const bl = this.bodyLine, headCut = this.G.headBottomY;
         const bp = new Path2D();
         for (let i = bl.length - 1; i >= 0; i--) {
           const x = CX - bl[i].hw, y = bl[i].y;
