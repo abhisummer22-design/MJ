@@ -250,8 +250,10 @@
         return { sx, sy, ph: R() * 6.283, fq: 0.5 + R(), dl: clamp01(dl), cv: (R() - 0.5) * 140 };
       };
 
-      // Only the face keeps its particles (the small bright cluster the face-core light sits on): the silhouette
-      // itself is traced as a line below (this.bodyLine, drawn in frame()), not filled with dots - see header.
+      // The face keeps its full particle cluster (the face-core light sits on it); the rest of the silhouette is
+      // traced as a line below (this.bodyLine), but keeps a light haze of its own particles too, so the inside of
+      // the outline is not hollow - much sparser than the old fill (`FILL_CHANCE`), and soft rather than solid.
+      const FILL_CHANCE = 0.16;
       const fig = []; const gap = C.lineGap;
       for (let y = HY - RY + 2; y <= H + 12; y += gap) {
         const hw = halfW(y); if (hw < 4) continue;
@@ -263,8 +265,8 @@
           const by = y + (reg ? 16 : 5) * u * u + (R() - 0.5) * 1.2;
           const dx = bx - CX, dy = by - (HY + 10); const r = Math.hypot(dx, dy * 0.9);
           const isFace = reg === 0 && r < faceR && R() < 0.9;
-          const particle = Object.assign({ bx, by, dx, dy, r, reg, b: 3, w: Math.max(0, 1 - r / 420), wx: by * 0.04, wy: bx * 0.05, rp: r * 0.07 }, scat(r / 520 + R() * 0.25));
-          if (isFace) fig.push(particle);
+          const particle = Object.assign({ bx, by, dx, dy, r, reg, b: isFace ? 3 : 2, w: Math.max(0, 1 - r / 420), wx: by * 0.04, wy: bx * 0.05, rp: r * 0.07 }, scat(r / 520 + R() * 0.25));
+          if (isFace || R() < FILL_CHANCE) fig.push(particle);
         }
       }
       this.fig = fig;
@@ -665,8 +667,10 @@
       }
 
       // ---- body outline: one traced line along the silhouette (halfW), where particles used to fill/rim it.
-      // Fades in as the figure assembles - the same language the hills' ridge line uses.
-      const bodyA = clamp01((A - 0.6) / 0.4) * (0.6 + 0.4 * glow);
+      // Stays off for the whole assemble/scatter transition and only comes on once the figure has actually
+      // assembled (on the user's word: the line, not the particles, should wait for that) - so the window is the
+      // last 5% of A, not a long fade like the hills' ridge line.
+      const bodyA = clamp01((A - 0.95) / 0.05) * (0.6 + 0.4 * glow);
       if (bodyA > 0.01 && this.bodyLine.length) {
         const bp = new Path2D(), bl = this.bodyLine;
         for (let i = bl.length - 1; i >= 0; i--) {
@@ -679,11 +683,12 @@
         ctx.globalAlpha = Math.min(1, 0.9 * bodyA); ctx.lineWidth = 1.6; ctx.stroke(bp);
       }
 
-      // ---- face: the small bright particle cluster the face-core light (below) sits on
-      const facePts = new Path2D();
+      // ---- face + haze: the small bright particle cluster the face-core light (below) sits on, and a light,
+      // soft scatter of the same particles through the rest of the outline so it does not read as hollow.
+      const facePts = new Path2D(), hazePts = new Path2D();
       const rot = th > 0.01; const rr = 150 * (RX / 108);
       const fig = this.fig;
-      const t6 = t * 6, t13 = t * 1.3, t17 = t * 1.7, t16 = t * 1.6, wob = 0.8 * (1 + E * 2), rip = talk * 5, ps = 1.6 * sz;
+      const t6 = t * 6, t13 = t * 1.3, t17 = t * 1.7, t16 = t * 1.6, wob = 0.8 * (1 + E * 2), rip = talk * 5, ps = 1.6 * sz, hs = 2.2 * sz;
       for (let i = 0; i < fig.length; i += st) {
         const p = fig[i];
         let x = p.bx, y = p.by;
@@ -695,7 +700,8 @@
         if (rip > 0.001) y += Math.sin(p.rp - t6) * rip * p.w;
         x += Math.sin(t13 + p.wx) * wob;
         y += Math.sin(t17 + p.wy) * 0.6;
-        M(p, x, y); facePts.rect(mx, my, ps, ps);
+        M(p, x, y);
+        if (p.b === 3) facePts.rect(mx, my, ps, ps); else hazePts.rect(mx, my, hs, hs);
       }
       const fz = new Path2D(); const fuzz = this.fuzz; const fzs = 1.3 * sz, fzr = 1 + E * 2;
       for (let i = 0; i < fuzz.length; i += st) {
@@ -705,7 +711,8 @@
         else M(f, CX + f.side * f.hw * (1 + prog * 0.12), f.y - prog * 8);
         fz.rect(mx, my, fzs, fzs);
       }
-      ctx.globalAlpha = 0.5; ctx.fillStyle = C.bodyColor; ctx.fill(fz);
+      ctx.globalAlpha = 0.18 + E * 0.12; ctx.fillStyle = C.bodyColor; ctx.fill(hazePts);
+      ctx.globalAlpha = 0.5; ctx.fill(fz);
       ctx.globalAlpha = Math.min(1, (0.45 + E * 0.5) * C.coreBright) * glow; ctx.fillStyle = C.coreColor; ctx.fill(facePts);
 
       // ---- chest arcs (they grow in once the figure has formed)
