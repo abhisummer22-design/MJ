@@ -199,6 +199,34 @@ describe("Dashboard 3-Column Layout with Resizable Handle", () => {
     expect(stage).toHaveAttribute("data-testid", "dashboard-stage");
   });
 
+  it("collapses and re-expands the readouts panel from its own toggle, keeping MemorySnippetsCard mounted", () => {
+    const { container } = render(<DashboardPanel />);
+
+    const toggle = screen.getByTestId("dashboard-readouts-toggle");
+    const readouts = container.querySelector(".dashboard-readouts");
+    const content = container.querySelector("#dashboard-readouts-content");
+    expect(readouts).toHaveAttribute("data-collapsed", "false");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(content).not.toHaveAttribute("hidden");
+    expect(screen.getByText("STATE")).toBeInTheDocument();
+
+    act(() => {
+      fireEvent.click(toggle);
+    });
+    expect(readouts).toHaveAttribute("data-collapsed", "true");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(content).toHaveAttribute("hidden");
+    // Collapsed via `hidden`, not unmounted: the toggle button itself stays outside the hidden wrapper.
+    expect(container.querySelector(".dashboard-readouts-toggle")).not.toBeNull();
+
+    act(() => {
+      fireEvent.click(toggle);
+    });
+    expect(readouts).toHaveAttribute("data-collapsed", "false");
+    expect(content).not.toHaveAttribute("hidden");
+    expect(screen.getByText("STATE")).toBeInTheDocument();
+  });
+
   it("contains strictly only the main Orb in center stage with no secondary ring visualizations", () => {
     const { container } = render(<DashboardPanel />);
 

@@ -180,6 +180,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
               className="dashboard-readouts-toggle"
               onClick={() => setReadoutsCollapsed((prev) => !prev)}
               aria-expanded={!readoutsCollapsed}
+              aria-controls="dashboard-readouts-content"
               aria-label={readoutsCollapsed ? "Show activity details" : "Hide activity details"}
               title={readoutsCollapsed ? "Show activity details" : "Hide activity details"}
               data-testid="dashboard-readouts-toggle"
@@ -195,8 +196,11 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
                 />
               </svg>
             </button>
-            {!readoutsCollapsed && (
-              <>
+            {/* A CSS-hidden wrapper, not a conditional unmount: MemorySnippetsCard fetches on mount and polls on
+                its own timer, so unmounting it on every collapse threw its state away and re-fetched on every
+                re-expand (a visible "Nothing remembered yet." flash plus a redundant network call). `hidden`
+                keeps it mounted and out of the accessibility tree at the same time. */}
+            <div id="dashboard-readouts-content" hidden={readoutsCollapsed}>
                 <section className="dashboard-card">
                   <h3 className="dashboard-card-title">STATE</h3>
                   <dl className="dashboard-metrics">
@@ -279,8 +283,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({ children, chatIn
                     <p className="dashboard-error-text">{lastError}</p>
                   </section>
                 )}
-              </>
-            )}
+            </div>
           </aside>
         </div>
       </div>
