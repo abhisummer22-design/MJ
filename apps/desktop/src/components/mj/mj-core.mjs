@@ -26,6 +26,12 @@
  *   - The head/neck/shoulders silhouette is no longer filled with particles: it is one traced outline (`rimColor`),
  *     the same shape (`headW`/`headH`/`shoulderW`/... still define it) but as a line, like the hills' ridge line.
  *     The face keeps its own small particle cluster, under the face core light.
+ *   - On the user's reference picture: the outline is now the brightest of several layers rather than the only
+ *     one. The head also carries faint stacked contour bands (like slicing it into shallow horizontal layers);
+ *     the neck and shoulders carry a few nested echoes of the same line, offset inward and fading with each step;
+ *     the face core light has a soft rippled texture running through it. The chest arcs default to many more,
+ *     mostly in `bodyColor` with only the innermost few in the warm `veinColor`, and each now carries one small
+ *     bead of light along its length.
  */
 (function (root) {
   'use strict';
@@ -40,7 +46,7 @@
     // hills (wingH is their height; it kept its name so that saved settings still apply)
     wingH: 1, hillLayers: 3, hillDensity: 1, hillGlow: 1,
     // chest arcs
-    arcCount: 3, arcSpread: 1, arcCurve: 0.6, arcLength: 0.35, arcJitter: 0.35, arcGlow: 1, arcSpeed: 1,
+    arcCount: 11, arcSpread: 1, arcCurve: 0.6, arcLength: 0.35, arcJitter: 0.35, arcGlow: 1, arcSpeed: 1,
     // orb
     orbSize: 44, orbHeight: 722, orbSpin: 1, orbFloat: 0, orbGlow: 1, orbDots: 220,
     // color
@@ -74,7 +80,7 @@
     { k: 'hillDensity', label: 'Particle density', min: 0.4, max: 1.6, step: 0.1, shape: 1, hills: 1 },
     { k: 'hillGlow', label: 'Ridge glow', min: 0, max: 2, step: 0.1 },
     { sec: 'CHEST ARCS' },
-    { k: 'arcCount', label: 'Arcs per side', min: 1, max: 8, step: 1 },
+    { k: 'arcCount', label: 'Arcs per side', min: 1, max: 16, step: 1 },
     { k: 'arcSpread', label: 'Spread', min: 0.5, max: 1.2, step: 0.05 },
     { k: 'arcCurve', label: 'Curve', min: 0, max: 1, step: 0.05 },
     { k: 'arcLength', label: 'Electric length', min: 0.05, max: 1, step: 0.05 },
@@ -242,7 +248,10 @@
         return Math.max(h, b);
       };
       const faceR = 92 * (RX / 108);
-      this.G = { W, H, CX, HY, RY, RX, shY };
+      // Where the head ends and the neck/shoulders begin, for splitting the outline's inner texture (see frame()):
+      // stacked contour bands above this line, nested echoes below it. Matches the fig-loop's own `reg` boundary.
+      const headBottomY = HY + RY * 0.85;
+      this.G = { W, H, CX, HY, RY, RX, shY, headBottomY };
       const scat = (dl) => {
         let sx, sy;
         if (R() < 0.6) { const a = R() * 6.283, rr = Math.sqrt(-2 * Math.log(R() + 1e-6)) * 0.5; sx = CX + Math.cos(a) * rr * 460; sy = HY + 140 + Math.sin(a) * rr * 260; }
@@ -350,10 +359,11 @@
     // drawn as its mirror image. The body's shape decides where they start and how wide they get.
     buildArcs(key) {
       const C = this.cfg, G = this.G;
-      const n = Math.max(1, Math.min(8, Math.round(C.arcCount)));
+      const n = Math.max(1, Math.min(16, Math.round(C.arcCount)));
       const cu = clamp01(C.arcCurve), spread = Math.max(0.3, Math.min(1.3, C.arcSpread));
       const SW = Math.max(C.shoulderW, C.neckW + 20);
       const top = G.shY - 22, bottom = G.H - 50;
+      const goldCount = Math.max(1, Math.min(n, Math.round(n * 0.2)));
       const arcs = [];
       for (let i = 0; i < n; i++) {
         const u = n === 1 ? 0 : i / (n - 1); // 0 = the outermost arc, 1 = the innermost
@@ -377,7 +387,12 @@
           const vx = px[hi] - px[lo], vy = py[hi] - py[lo], l = Math.hypot(vx, vy) || 1;
           tx[k] = vx / l; ty[k] = vy / l;
         }
-        arcs.push({ u, seed: i * 1.7 + 0.3, px, py, tx, ty, env, xy: [new Float32Array(2 * (ARC_SEGS + 1)), new Float32Array(2 * (ARC_SEGS + 1))] });
+        // Most arcs are the body's own colour; on the user's reference picture, only the few nearest the centre
+        // (the innermost, closest to the neck) carry the warm accent colour instead, and every arc carries one
+        // small bead of light somewhere along its length.
+        const col = i >= n - goldCount ? 'vein' : 'body';
+        const beadK = Math.round((0.22 + 0.56 * ((i * 0.618034) % 1)) * ARC_SEGS);
+        arcs.push({ u, col, beadK, seed: i * 1.7 + 0.3, px, py, tx, ty, env, xy: [new Float32Array(2 * (ARC_SEGS + 1)), new Float32Array(2 * (ARC_SEGS + 1))] });
       }
       this.arcs = arcs; this.arcKey = key;
     }
@@ -394,9 +409,14 @@
       const dir = phase === 'speaking' ? 1 : -1, cyc = 1 + len;
       // The streak positions below repeat every `cyc`, so keeping `ap` under it changes nothing but stops it growing.
       this.ap = (this.ap + dt * (0.1 + 0.55 * E) * Math.max(0, C.arcSpeed) * (phase === 'thinking' ? 1.6 : 1)) % cyc;
-      const base = [new Path2D(), new Path2D(), new Path2D()];
-      const sg = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], sw = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-      const h1 = new Path2D(), h2 = new Path2D(), h3 = new Path2D();
+      // Bucketed by colour as well as by brightness class now, so the innermost (gold) arcs can be stroked in
+      // `veinColor` and the rest in `bodyColor` without changing any of the streak math below.
+      const mk3 = () => [new Path2D(), new Path2D(), new Path2D()];
+      const mk4 = () => [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const base = { body: mk3(), vein: mk3() };
+      const sg = { body: mk4(), vein: mk4() }, sw = mk4();
+      const h1 = { body: new Path2D(), vein: new Path2D() }, h2 = { body: new Path2D(), vein: new Path2D() }, h3 = new Path2D();
+      const beads = { body: new Path2D(), vein: new Path2D() };
       for (let s = 0; s < 2; s++) {
         const side = s ? 1 : -1;
         for (const a of this.arcs) {
@@ -409,45 +429,68 @@
           for (let f = 0; f < 3; f++) {
             const i0 = Math.floor(ARC_FADE[f][0] * N), i1 = Math.min(Math.floor(ARC_FADE[f][1] * N), grown);
             if (i1 <= i0) continue;
-            base[f].moveTo(xy[2 * i0], xy[2 * i0 + 1]);
-            for (let k = i0 + 1; k <= i1; k++) base[f].lineTo(xy[2 * k], xy[2 * k + 1]);
+            const p = base[a.col][f];
+            p.moveTo(xy[2 * i0], xy[2 * i0 + 1]);
+            for (let k = i0 + 1; k <= i1; k++) p.lineTo(xy[2 * k], xy[2 * k + 1]);
           }
           // the streak: its travel `tr` runs from 0 to 1 + len, so it slides off the tip completely before it returns
           const tr = (((this.ap + (a.u * 0.37 + (s ? 0 : 0.5)) * cyc) % cyc) + cyc) % cyc;
           const lo = Math.max(0, dir > 0 ? tr - len : 1 - tr), hi = Math.min(vA, dir > 0 ? tr : 1 - tr + len);
           const ia = Math.round(lo * N), ib = Math.min(grown, Math.round(hi * N));
-          if (ib - ia < 1) continue;
-          const q = Math.min(4, ib - ia);
-          for (let c = 0; c < q; c++) {
-            const i0 = ia + Math.round((ib - ia) * c / q), i1 = ia + Math.round((ib - ia) * (c + 1) / q);
-            if (i1 <= i0) continue;
-            const cls = Math.min(3, Math.ceil((dir > 0 ? (c + 1) / q : (q - c) / q) * 4) - 1); // brighter toward the head
-            sg[cls].moveTo(xy[2 * i0], xy[2 * i0 + 1]); sw[cls].moveTo(xy[2 * i0], xy[2 * i0 + 1]);
-            for (let k = i0 + 1; k <= i1; k++) { sg[cls].lineTo(xy[2 * k], xy[2 * k + 1]); sw[cls].lineTo(xy[2 * k], xy[2 * k + 1]); }
+          if (ib - ia >= 1) {
+            const q = Math.min(4, ib - ia);
+            for (let c = 0; c < q; c++) {
+              const i0 = ia + Math.round((ib - ia) * c / q), i1 = ia + Math.round((ib - ia) * (c + 1) / q);
+              if (i1 <= i0) continue;
+              const cls = Math.min(3, Math.ceil((dir > 0 ? (c + 1) / q : (q - c) / q) * 4) - 1); // brighter toward the head
+              sg[a.col][cls].moveTo(xy[2 * i0], xy[2 * i0 + 1]); sw[cls].moveTo(xy[2 * i0], xy[2 * i0 + 1]);
+              for (let k = i0 + 1; k <= i1; k++) { sg[a.col][cls].lineTo(xy[2 * k], xy[2 * k + 1]); sw[cls].lineTo(xy[2 * k], xy[2 * k + 1]); }
+            }
+            const hd = dir > 0 ? tr : 1 - tr; // the head, unless it is off the arc
+            if (hd >= 0 && hd <= vA) {
+              const ih = Math.min(grown, Math.round(hd * N)), hx = xy[2 * ih], hy = xy[2 * ih + 1];
+              h1[a.col].moveTo(hx + 9, hy); h1[a.col].arc(hx, hy, 9, 0, 6.2832);
+              h2[a.col].moveTo(hx + 4.5, hy); h2[a.col].arc(hx, hy, 4.5, 0, 6.2832);
+              h3.moveTo(hx + 1.8, hy); h3.arc(hx, hy, 1.8, 0, 6.2832);
+            }
           }
-          const hd = dir > 0 ? tr : 1 - tr; // the head, unless it is off the arc
-          if (hd >= 0 && hd <= vA) {
-            const ih = Math.min(grown, Math.round(hd * N)), hx = xy[2 * ih], hy = xy[2 * ih + 1];
-            h1.moveTo(hx + 9, hy); h1.arc(hx, hy, 9, 0, 6.2832);
-            h2.moveTo(hx + 4.5, hy); h2.arc(hx, hy, 4.5, 0, 6.2832);
-            h3.moveTo(hx + 1.8, hy); h3.arc(hx, hy, 1.8, 0, 6.2832);
+          // a small bead of light sitting on the arc itself, once the figure has grown that far - on the user's
+          // reference picture, small glowing nodes along some of the strands.
+          if (a.beadK <= grown) {
+            const bx = xy[2 * a.beadK], by = xy[2 * a.beadK + 1], br = a.col === 'vein' ? 3.4 : 2.2;
+            beads[a.col].moveTo(bx + br, by); beads[a.col].arc(bx, by, br, 0, 6.2832);
           }
         }
       }
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = C.veinColor;
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = C.bodyColor;
       for (let f = 0; f < 3; f++) {
         const fade = ARC_FADE[f][2];
-        ctx.globalAlpha = Math.min(1, (0.1 + E * 0.15) * vG * fade); ctx.lineWidth = 6; ctx.stroke(base[f]);
-        ctx.globalAlpha = Math.min(1, (0.3 + E * 0.3) * vG * fade); ctx.lineWidth = 1.3; ctx.stroke(base[f]);
+        ctx.globalAlpha = Math.min(1, (0.1 + E * 0.15) * vG * fade); ctx.lineWidth = 6; ctx.stroke(base.body[f]);
+        ctx.globalAlpha = Math.min(1, (0.3 + E * 0.3) * vG * fade); ctx.lineWidth = 1.3; ctx.stroke(base.body[f]);
+      }
+      ctx.strokeStyle = C.veinColor;
+      for (let f = 0; f < 3; f++) {
+        const fade = ARC_FADE[f][2];
+        ctx.globalAlpha = Math.min(1, (0.1 + E * 0.15) * vG * fade); ctx.lineWidth = 6; ctx.stroke(base.vein[f]);
+        ctx.globalAlpha = Math.min(1, (0.3 + E * 0.3) * vG * fade); ctx.lineWidth = 1.3; ctx.stroke(base.vein[f]);
       }
       for (let c = 0; c < 4; c++) {
         const f = (c + 1) / 4;
-        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = Math.min(1, 0.75 * vG * f); ctx.lineWidth = 3.2; ctx.stroke(sg[c]);
+        ctx.strokeStyle = C.bodyColor; ctx.globalAlpha = Math.min(1, 0.75 * vG * f); ctx.lineWidth = 3.2; ctx.stroke(sg.body[c]);
+        ctx.strokeStyle = C.veinColor; ctx.globalAlpha = Math.min(1, 0.75 * vG * f); ctx.lineWidth = 3.2; ctx.stroke(sg.vein[c]);
         ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = Math.min(1, 0.85 * vG * f); ctx.lineWidth = 1.3; ctx.stroke(sw[c]);
       }
-      ctx.fillStyle = C.veinColor; ctx.globalAlpha = Math.min(1, 0.22 * vG); ctx.fill(h1);
-      ctx.globalAlpha = Math.min(1, 0.45 * vG); ctx.fill(h2);
+      ctx.fillStyle = C.bodyColor;
+      ctx.globalAlpha = Math.min(1, 0.22 * vG); ctx.fill(h1.body);
+      ctx.globalAlpha = Math.min(1, 0.45 * vG); ctx.fill(h2.body);
+      ctx.fillStyle = C.veinColor;
+      ctx.globalAlpha = Math.min(1, 0.22 * vG); ctx.fill(h1.vein);
+      ctx.globalAlpha = Math.min(1, 0.45 * vG); ctx.fill(h2.vein);
       ctx.fillStyle = '#ffffff'; ctx.globalAlpha = Math.min(1, 0.95 * vG); ctx.fill(h3);
+      // the beads: a slow twinkle so they read as small lights, not static dots
+      ctx.fillStyle = C.bodyColor; ctx.globalAlpha = Math.min(1, vG * (0.55 + 0.3 * Math.sin(t * 2))); ctx.fill(beads.body);
+      ctx.fillStyle = C.veinColor; ctx.globalAlpha = Math.min(1, vG * (0.7 + 0.3 * Math.sin(t * 2.3))); ctx.fill(beads.vein);
     }
 
     // ---- orb: one sphere of dots (a Fibonacci lattice, so they sit evenly), turning in 3D. It stays where
@@ -666,13 +709,14 @@
         }
       }
 
-      // ---- body outline: one traced line along the silhouette (halfW), where particles used to fill/rim it.
-      // Stays off for the whole assemble/scatter transition and only comes on once the figure has actually
-      // assembled (on the user's word: the line, not the particles, should wait for that) - so the window is the
-      // last 5% of A, not a long fade like the hills' ridge line.
+      // ---- body outline: one bright traced line along the silhouette (halfW, unchanged from before), plus two
+      // kinds of fainter texture inside it, on the user's reference picture - stacked contour bands across the
+      // head, and a few nested echoes of the same line down the neck and shoulders. All three wait for the same
+      // "fully assembled" moment (the user's word: the line, not the particles, should wait for that).
       const bodyA = clamp01((A - 0.95) / 0.05) * (0.6 + 0.4 * glow);
       if (bodyA > 0.01 && this.bodyLine.length) {
-        const bp = new Path2D(), bl = this.bodyLine;
+        const bl = this.bodyLine, headCut = G.headBottomY;
+        const bp = new Path2D();
         for (let i = bl.length - 1; i >= 0; i--) {
           const x = CX - bl[i].hw, y = bl[i].y;
           if (i === bl.length - 1) bp.moveTo(x, y); else bp.lineTo(x, y);
@@ -681,6 +725,35 @@
         ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = C.rimColor;
         ctx.globalAlpha = Math.min(1, 0.12 * bodyA); ctx.lineWidth = 6; ctx.stroke(bp);
         ctx.globalAlpha = Math.min(1, 0.9 * bodyA); ctx.lineWidth = 1.6; ctx.stroke(bp);
+
+        // head: stacked contour bands - every other sampled row, drawn as its own short arc rather than joined
+        // into the outline, with a shallow bow so it reads as a slice of a rounded surface rather than a flat rule.
+        const bands = new Path2D();
+        for (let i = 0; i < bl.length; i += 2) {
+          const p = bl[i]; if (p.y > headCut) break;
+          const hw = p.hw; if (hw < 4) continue;
+          bands.moveTo(CX - hw, p.y);
+          bands.quadraticCurveTo(CX, p.y + Math.min(7, hw * 0.16), CX + hw, p.y);
+        }
+        ctx.globalAlpha = Math.min(1, 0.36 * bodyA); ctx.lineWidth = 1; ctx.stroke(bands);
+
+        // neck and shoulders: a handful of nested echoes of the same line, offset inward and fainter with each
+        // step; a narrower stretch (the neck) naturally shows fewer of them before they close up than a wide one.
+        const RING_COUNT = 4, RING_STEP = 12;
+        for (let ring = 1; ring <= RING_COUNT; ring++) {
+          const off = ring * RING_STEP, rp = new Path2D();
+          for (const s of [-1, 1]) {
+            let go = false;
+            for (const p of bl) {
+              if (p.y <= headCut) continue;
+              const hw = p.hw - off;
+              if (hw < 3) { go = false; continue; }
+              const x = CX + s * hw;
+              if (go) rp.lineTo(x, p.y); else { rp.moveTo(x, p.y); go = true; }
+            }
+          }
+          ctx.globalAlpha = Math.min(1, (0.34 / ring) * bodyA); ctx.lineWidth = 1; ctx.stroke(rp);
+        }
       }
 
       // ---- face + haze: the small bright particle cluster the face-core light (below) sits on, and a light,
@@ -751,7 +824,24 @@
         g.addColorStop(0, 'rgba(255,248,230,' + clamp01(Math.min(1, 0.55 + E * 0.4) * cA * C.coreWhite).toFixed(3) + ')');
         g.addColorStop(0.35, rgba(C.coreColor, (0.55 + E * 0.3) * cA));
         g.addColorStop(1, rgba(C.coreColor, 0));
-        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R0, 0, 6.283); ctx.fill(); ctx.restore();
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R0, 0, 6.283); ctx.fill();
+
+        // a soft rippled texture running through the glow, on the user's reference picture - rows of a gentle
+        // wave rather than a flat wash. Clipped to the same circle, so it never pokes past the glow's own edge.
+        ctx.beginPath(); ctx.arc(0, 0, R0 * 0.92, 0, 6.283); ctx.clip();
+        const ripple = new Path2D(), rows = 6, rr = R0 * 0.95;
+        for (let w = 0; w < rows; w++) {
+          const wy = -rr + (2 * rr) * (w + 0.5) / rows;
+          const half = Math.sqrt(Math.max(0, rr * rr - wy * wy)); if (half < 3) continue;
+          for (let i = 0; i <= 20; i++) {
+            const fx = -half + (2 * half) * i / 20;
+            const fy = wy + Math.sin(fx * 0.15 + t * 1.5 + w) * (R0 * 0.035);
+            if (i === 0) ripple.moveTo(fx, fy); else ripple.lineTo(fx, fy);
+          }
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1; ctx.globalAlpha = cA * 0.5;
+        ctx.stroke(ripple);
+        ctx.restore();
       }
 
       // ---- bloom (two cheap downscaled passes). Most of it goes with the glow layer; a little stays so the
