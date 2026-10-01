@@ -7,6 +7,8 @@ from typing import Any
 
 from mj.domain.enums import MemoryCategory
 from mj.memory.models import MemoryCandidate, MemorySource
+from mj.nlp.classifier import UtteranceClassifier
+from mj.nlp.language import LanguageDetector
 
 # Words people put in front of the request itself: "please remember ...", "MJ, yaad rakho ...",
 # "can you remember ...".
@@ -119,6 +121,26 @@ def _is_question(text: str) -> bool:
     return text.rstrip().endswith("?") or bool(_QUESTION_START_RE.match(text))
 
 
+# The engine already knows the imperative verbs of both languages - EN_COMMAND_VERBS and
+# HI_COMMAND_MARKERS in mj.nlp.constants - because it has to tell a request from a statement to route
+# a message to the agent. Memory asks the same question for the same reason, so it asks that classifier
+# rather than keeping a second, drifting list of its own.
+_CLASSIFIER = UtteranceClassifier()
+_LANGUAGE_DETECTOR = LanguageDetector()
+
+
+def _is_instruction(text: str) -> bool:
+    """Whether the text is something the user asked MJ to do, rather than a fact about them.
+
+    "play kro", "open the notepad" and "run the tests" are imperatives: they say what the user wants
+    done this once and are meaningless after the turn is over. They are not wrong, so nothing else
+    rejects them - but a memory store is for things that stay true, and an instruction stored there is
+    replayed back to the model on every later turn as something the user told MJ about themselves.
+    """
+    language, _confidence = _LANGUAGE_DETECTOR.detect(text)
+    return _CLASSIFIER.classify(text, language).is_command
+
+
 def _normalize(text: str) -> str:
     """Lower-cased text without punctuation, for telling whether two statements are the same one.
 
@@ -172,7 +194,8 @@ class MemoryExtractor:
     it was said minus the request itself; and a few plain statements that name a durable fact (the primary browser,
     the language the user prefers, the current project, a project's backend). A request with nothing else in it
     ("remember this", "yaad rakhna") keeps what the user said just before it when the caller passes that as
-    `previous_text`, and nothing otherwise. A question is neither.
+    `previous_text`, and nothing otherwise. A question is neither, and neither is a request for something
+    to be done ("play kro", "open the notepad") - however the user came to ask about it.
     """
 
     # Specific preference and fact patterns
@@ -213,11 +236,23 @@ class MemoryExtractor:
         return self._candidate_from(content, explicit=requested, source=source, raw_prompt=clean)
 
     def _candidate_from_previous(self, previous_text: str | None, source: MemorySource) -> MemoryCandidate | None:
-        """A request with nothing else in it asks to keep what the user said just before."""
+        """A request with nothing else in it asks to keep what the user said just before.
+
+        The request being made now is what licenses this: the user pointed at that message, so
+        `explicit` is true of the text they pointed at. It says nothing about whether that text is
+        something worth keeping forever - a user who says "play kro" and then "yaad rakhna" has asked
+        for a request to be remembered, not for a standing fact about themselves. So this does not
+        treat the request as proof; it hands the text to `_candidate_from`, which still has to find a
+        fact in it, and drops the imperatives.
+        """
         if not previous_text:
             return None
         earlier = unicodedata.normalize("NFC", previous_text).strip()
-        content, _ = _content_after_cues(earlier)
+        # `requested` here belongs to the message BEFORE, and only says that that message was itself a
+        # request ("remember that X", "X, yaad rakhna"). Whether it was asked for or not, the request
+        # that matters is the one being made now, so it is what `explicit` records; taking this one
+        # instead would mean "yaad rakhna" after any unrequested statement stored nothing at all.
+        content, _previously_requested = _content_after_cues(earlier)
         if not content:
             return None
         return self._candidate_from(content, explicit=True, source=source, raw_prompt=earlier)
@@ -299,7 +334,14 @@ class MemoryExtractor:
             )
 
         # 5. General Explicit Remember Command ("Remember that my dog's name is Bruno")
-        if explicit and len(content) >= 5:
+        #
+        # This is the only pattern that takes whatever text it is given, so it is also the only one
+        # that has to be able to tell a fact from something the user asked MJ to do. The four above
+        # are exempt because they name their own subject ("my primary browser is ...", "AIQA ka main
+        # backend ...") and so cannot match an instruction - and because the router's imperative
+        # vocabulary reads "kar" in "AIQA project par kaam kar raha hoon" as a command, which would
+        # otherwise throw away a real project fact.
+        if explicit and len(content) >= 5 and not _is_instruction(content):
             norm = _normalize(content)
             if not norm:
                 return None

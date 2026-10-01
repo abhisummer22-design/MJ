@@ -4,6 +4,7 @@ from mj.persistence.base import Base
 from mj.persistence.models.confirmation import ConfirmationRecord
 from mj.persistence.models.conversation import Conversation
 from mj.persistence.models.memory import MemoryRecord
+from mj.persistence.models.memory_audit import MemoryAuditRecord, install_append_only_triggers
 from mj.persistence.models.message import Message
 from mj.persistence.models.preference import PreferenceRecord
 from mj.persistence.models.session import Session
@@ -13,9 +14,11 @@ __all__ = [
     "Base",
     "ConfirmationRecord",
     "Conversation",
+    "MemoryAuditRecord",
     "MemoryRecord",
     "Message",
     "PreferenceRecord",
     "Session",
     "TaskRecord",
+    "install_append_only_triggers",
 ]

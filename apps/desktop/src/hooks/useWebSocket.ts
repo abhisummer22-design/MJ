@@ -6,7 +6,7 @@ import { useEffect, useCallback, useRef } from "react";
 import { initSessionAuth } from "../services/auth";
 import { wsService } from "../services/websocket";
 import { useChatStore } from "../state/chatStore";
-import type { WSServerMessage } from "../types/api";
+import type { WSAgentEventMessage, WSServerMessage } from "../types/api";
 import { getErrorMessage } from "../utils/errors";
 
 /** How long a message waits for the socket to come up before it is reported as not sent. */
@@ -32,14 +32,68 @@ export function useWebSocket() {
 
   const activeReqIdRef = useRef<string | null>(null);
 
+  /**
+   * Every request id this client put on the wire, and not yet seen complete.
+   *
+   * The engine forwards EVERY execution event onto this socket, including turns the user never
+   * asked for - an expired confirmation announces itself with a synthetic `resume-*` id. Those
+   * ids were never issued here, so this set is what tells the user's own answer apart from a
+   * background one that happens to be talking at the same time.
+   */
+  const issuedRequestIdsRef = useRef<Set<string>>(new Set());
+
+  /**
+   * The agent run whose progress the task card is currently showing.
+   *
+   * Every agent event goes to one card, so without this a background run's progress overwrites the
+   * live turn's card and its completion wipes it. Only the run that owns the card may retire it.
+   */
+  const activeAgentRunIdRef = useRef<string | null>(null);
+
+  /**
+   * Whether an agent event belongs to a run this card should show. Same rule as RESPONSE_START:
+   * ours always, a background run only while nothing is in flight.
+   */
+  const adoptAgentEvent = useCallback((message: WSAgentEventMessage): boolean => {
+    const requestId = typeof message.request_id === "string" ? message.request_id : undefined;
+    if (!requestId || !issuedRequestIdsRef.current.has(requestId)) {
+      const { isStreaming, isLoading } = useChatStore.getState();
+      if (isStreaming || isLoading) {
+        return false;
+      }
+    }
+    if (typeof message.agent_run_id === "string") {
+      activeAgentRunIdRef.current = message.agent_run_id;
+    }
+    return true;
+  }, []);
+
   const handleServerMessage = useCallback(
     (message: WSServerMessage) => {
       switch (message.type) {
-        case "RESPONSE_START":
-          activeReqIdRef.current = message.request_id;
-          startStreamingAssistantMessage(message.request_id);
-          setLoading(false);
+        case "RESPONSE_START": {
+          const isOurRequest = issuedRequestIdsRef.current.has(message.request_id);
+
+          if (isOurRequest) {
+            activeReqIdRef.current = message.request_id;
+            startStreamingAssistantMessage(message.request_id);
+            setLoading(false);
+            break;
+          }
+
+          // A turn this client never started. With nothing in flight it is worth showing - that is
+          // how a background update reaches the user - but it gets its own bubble and must NOT
+          // become the active request: interrupt() reads that ref, so taking it over would make the
+          // stop button stop the user's answer instead of the background turn.
+          const { isStreaming, isLoading } = useChatStore.getState();
+          if (!isStreaming && !isLoading) {
+            startStreamingAssistantMessage(message.request_id);
+          }
+          // Otherwise the user is mid-answer and this arrived alongside. Dropping it is the safe
+          // reading: the engine defers these notices until the chat is free, so silence here means
+          // a notice waits rather than one landing inside a live answer.
           break;
+        }
 
         case "TEXT_DELTA":
           if (message.content) {
@@ -47,10 +101,24 @@ export function useWebSocket() {
           }
           break;
 
-        case "RESPONSE_COMPLETE":
+        case "RESPONSE_COMPLETE": {
+          const wasOurRequest = issuedRequestIdsRef.current.delete(message.request_id);
           finishStreaming(message.request_id, message.truncated === true);
-          activeReqIdRef.current = null;
+          // Only the turn we were actually waiting on may retire the active request. A background
+          // turn finishing alongside a live answer used to clear this, and the stop button then did
+          // nothing at all.
+          if (activeReqIdRef.current === message.request_id) {
+            activeReqIdRef.current = null;
+          }
+          // RESPONSE_START is only sent once there is text to send, so a turn that answers with
+          // nothing never opens a bubble. Release our own pending flag for it, or the composer
+          // stays stuck on "working" forever. Only for a request we issued - a background
+          // completion must not declare a still-running turn finished.
+          if (wasOurRequest) {
+            setLoading(false);
+          }
           break;
+        }
 
         case "CONFIRMATION_REQUESTED":
         case "CONFIRMATION_REQUIRED":
@@ -78,6 +146,11 @@ export function useWebSocket() {
         case "VERIFYING":
         case "AGENT_STEP_STARTED":
         case "AGENT_STEP_COMPLETED":
+          // A background run's progress used to overwrite the live turn's card, because every agent
+          // event lands in the same one.
+          if (!adoptAgentEvent(message)) {
+            break;
+          }
           // Step counts ride only on the step events, so this merges into what is
           // already showing rather than replacing it - otherwise "step 2 of 3" would
           // blank out on the TOOL_STARTED and VERIFYING events in between.
@@ -98,18 +171,38 @@ export function useWebSocket() {
         case "AGENT_ABORTED":
         case "AGENT_FAILED":
         case "AGENT_CANCELLED":
-          setActiveAgentTask(null);
+          // Only the run whose progress this card is showing may retire it. A background run
+          // finishing beside a live one used to wipe the card the user was watching.
+          if (message.agent_run_id === activeAgentRunIdRef.current) {
+            activeAgentRunIdRef.current = null;
+            setActiveAgentTask(null);
+          }
           triggerTaskRefresh();
           break;
 
-        case "ERROR":
+        case "ERROR": {
           setError(message.error.message);
-          if (activeReqIdRef.current) {
-            finishStreamingWithError(activeReqIdRef.current, message.error.message);
+          const isOurRequest = issuedRequestIdsRef.current.delete(message.request_id);
+          const { isStreaming } = useChatStore.getState();
+          // An error carries the id of the turn it belongs to. Honouring that is what stops a
+          // background turn's failure from being painted onto the answer the user is reading.
+          // "unknown" is the engine's placeholder for errors it cannot attribute at all (invalid
+          // JSON, a failure before a request id existed) - those still belong to what is on screen.
+          const targetsTheActiveStream =
+            activeReqIdRef.current !== null &&
+            (message.request_id === activeReqIdRef.current || message.request_id === "unknown");
+
+          if (targetsTheActiveStream && isStreaming) {
+            finishStreamingWithError(activeReqIdRef.current as string, message.error.message);
             activeReqIdRef.current = null;
+            setLoading(false);
+          } else if (isOurRequest) {
+            // Our turn failed before it opened a bubble (no text had streamed yet), so there is
+            // nothing to finalise - but the composer must stop waiting.
+            setLoading(false);
           }
-          setLoading(false);
           break;
+        }
       }
     },
     [
@@ -123,6 +216,7 @@ export function useWebSocket() {
       triggerTaskRefresh,
       setLoading,
       setError,
+      adoptAgentEvent,
     ]
   );
 
@@ -172,7 +266,9 @@ export function useWebSocket() {
       void wsService
         .whenOpen(SEND_WAIT_MS)
         .then(() => {
-          activeReqIdRef.current = wsService.sendUserInput(trimmed);
+          const reqId = wsService.sendUserInput(trimmed);
+          activeReqIdRef.current = reqId;
+          issuedRequestIdsRef.current.add(reqId);
         })
         .catch((err: unknown) => {
           setLoading(false);

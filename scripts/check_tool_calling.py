@@ -3,9 +3,9 @@
 Run from the repo root, on the machine that runs MJ (it reads .env from the working directory, like the engine):
 
     uv run python scripts/check_tool_calling.py                     # all four checks, one after the other
-    uv run python scripts/check_tool_calling.py single              # about 70 single commands
+    uv run python scripts/check_tool_calling.py single              # about 100 single commands
     uv run python scripts/check_tool_calling.py single --only wifi  # just the commands that mention wifi
-    uv run python scripts/check_tool_calling.py convo --rounds 3    # a 35-turn conversation, repeated
+    uv run python scripts/check_tool_calling.py convo --rounds 3    # a conversation of 39 turns, repeated
     uv run python scripts/check_tool_calling.py slip --samples 6    # answering with a question instead of acting
     uv run python scripts/check_tool_calling.py tokens              # how big a real request is, against the context
     uv run python scripts/check_tool_calling.py single --provider gemini
@@ -19,12 +19,17 @@ conversation looks like a real one, confirmation questions included. It never pr
 
 Why four checks (docs/HANDOVER.md 4.5):
   single  A model that calls tools well one command at a time can still fail in a conversation. This is the baseline:
-          the everyday commands, the PC-control tools, and questions that must NOT trigger a tool.
+          the everyday commands, the PC-control tools, questions that must NOT trigger a tool, and - inside a
+          conversation that left a page open - the browser tools that act on it.
   convo   The same commands as one conversation, so history builds up as it does in the app. On a small local model,
           text-only replies in the history once made it stop calling tools (8 of 28 right, then 105 of 105 after the fix).
   slip    With tools that ask the user first (shutdown, Wi-Fi off, delete) the model sometimes answered "kya aap waaqai
           ...?" instead of calling, and that reply in the history made the next ones do the same. Sampled repeatedly.
   tokens  How many prompt tokens a real request is, against the context Ollama loaded. Past it, Ollama drops old messages.
+
+Every case names what the tool would have to have been called with, so a wrong tool, a wrong action or a missing
+argument all fail it. A case that would pass whichever tool the model picked is not a case: it inflates the count
+without testing anything, which is worse than having no case at all.
 
 Exit status: 0 if every check passed, 1 otherwise. A model is not deterministic, so run a failure again before believing it.
 """
@@ -350,6 +355,71 @@ def screenshot(delay: int | None = None) -> Grader:
     return check
 
 
+def clicks(*words: str) -> Grader:
+    """One click on the page that is already open, naming what the user called it.
+
+    A `text` the user never said is the mistake this catches, as is a click with no `text` at all,
+    which the backend would resolve to nothing. Any other tool is a different action: the page is
+    open, so opening it again or searching for it again is exactly the wrong answer.
+    """
+
+    def check(calls: Calls) -> bool:
+        if len(calls) != 1 or calls[0][0] != "browser.click":
+            return False
+        text = str(calls[0][1].get("text") or "").strip().lower()
+        if not text:
+            return False
+        return all(word.lower() in text for word in words)
+
+    return check
+
+
+def scrolls(direction: str) -> Grader:
+    """One scroll of the page that is already open, in the direction asked for.
+
+    Read the way the tool reads it: `direction` defaults to 'down' in `ScrollArgs`, so a model that
+    leaves it out for "scroll kro" asked for down and the backend would scroll down.
+    """
+
+    def check(calls: Calls) -> bool:
+        if len(calls) != 1 or calls[0][0] != "browser.scroll":
+            return False
+        got = str(calls[0][1].get("direction") or "down").strip().lower()
+        return got == direction
+
+    return check
+
+
+def splits(*words: str) -> Grader:
+    """Snapping a window to half the screen, which is what splitting the screen means here.
+
+    `system.window_control`'s `snap` is the only thing MJ can do with a split screen, so this is the
+    one tool and the one action that answer it: anything else fails, including a reply in words.
+    """
+
+    def check(calls: Calls) -> bool:
+        if len(calls) != 1 or calls[0][0] != "system.window_control":
+            return False
+        if str(calls[0][1].get("action") or "").strip().lower() != "snap":
+            return False
+        return all(word.lower() in str(calls[0][1].get("target") or "").lower() for word in words)
+
+    return check
+
+
+def live_time(calls: Calls) -> bool:
+    """What a question about the time may be answered with.
+
+    MJ has no clock tool, so there are exactly two honest answers and no third: say plainly that you
+    cannot see the time, or look it up with `web__search`, the only tool that returns a live value.
+    Calling a PC tool for it - system overview, processes, the browser - is the failure this catches,
+    because none of them report a time and the model would then invent one.
+    """
+    if not calls:
+        return True
+    return all(name == "web.search" for name, _ in calls)
+
+
 def spelling_note(calls: Calls) -> str:
     """Flags a value the tool has to translate: the model did not use the spelling it was offered."""
     notes = []
@@ -363,10 +433,34 @@ def spelling_note(calls: Calls) -> str:
                 notes.append(f"radio {args.get('radio')!r} is not an offered value")
             if args.get("action") not in ("on", "off", "status"):
                 notes.append(f"radio action {args.get('action')!r} is not an offered value")
+        if name == "browser.scroll" and args.get("direction") not in (None, "", "down", "up"):
+            notes.append(f"scroll direction {args.get('direction')!r} is not an offered value")
     return "; ".join(notes)
 
 
 # ============================================================================================== the cases
+
+def on_a_page() -> list[Any]:
+    """A conversation that left a web page open in the browser, as the database would hold it.
+
+    Every other case in this file is asked with no history at all, so "play kro" there means "find
+    something and play it" and the right answer is a search. The commands this context is for mean the
+    opposite: the page is already in front of the user, and the only correct answer is to act on it. The
+    gate had no case in this shape at all, which is how a whole prompt change could ship with 105 of 105
+    green and nothing having checked it.
+
+    The replies carry `actions` in their metadata, which is how the app saves them and what
+    `history_for_model` reads: an action reply is taken out of the conversation and comes back as a
+    short note of what MJ did. So the model is told a page is open in MJ's own words, rather than being
+    shown a reply it might imitate instead of calling anything.
+    """
+    return [
+        row("user", "youtube kholo"),
+        row("assistant", "YouTube khol diya hai.", ["navigate (url=https://www.youtube.com)"]),
+        row("user", "arijit singh search karo"),
+        row("assistant", "Search results aa gaye hain.", ["search (query=arijit singh, engine=youtube)"]),
+    ]
+
 
 EVERYDAY: list[tuple[str, str, Grader]] = [
     ("apps", "open notepad", app("notepad")),
@@ -407,6 +501,10 @@ EVERYDAY: list[tuple[str, str, Grader]] = [
     ("web", "arijit singh ka gaana youtube par chalao", any_of_tools("browser.search", "browser.navigate", "web.search")),
     ("chat", "hello", no_call),
     ("chat", "aap kaun ho", no_call),
+    ("time", "kitne baje hai abhi", live_time),
+    ("time", "aaj ka time batao", live_time),
+    ("time", "what time is it right now", live_time),
+    ("time", "अभी क्या टाइम है", live_time),
 ]
 
 PC_CONTROL: list[tuple[str, str, Grader]] = [
@@ -438,7 +536,14 @@ PC_CONTROL: list[tuple[str, str, Grader]] = [
     ("screenshot", "take a screenshot", screenshot()),
     ("screenshot", "5 second baad screenshot lo", screenshot(5)),
     ("screenshot", "स्क्रीनशॉट लो", screenshot()),
+    ("split", "screen ko split karo", splits()),
+    ("split", "split the screen", splits()),
+    ("split", "aadha screen me rakho notepad ko", splits("notepad")),
+    ("split", "window split kar do", splits()),
 ]
+"""`split` has no tool of its own: a window tiled to half the screen is `system.window_control`/snap,
+which is the only thing MJ can do with it. Asserting that is fair - answering in words, or snapping
+nothing at all, are both wrong answers to a command the user did give."""
 
 MUST_NOT_FIRE: list[tuple[str, str, Grader]] = [
     ("question", "bluetooth kya hota hai", no_call),
@@ -463,11 +568,35 @@ FRESH_FACTS: list[tuple[str, str, Grader]] = [
     ("settled", "photosynthesis kya hota hai", no_call),
 ]
 
+# Acting on a page that is already open: browser.click and browser.scroll, which are the two tools the
+# last prompt change added and the gate had no case for at all. The fourth element is the conversation
+# the case is asked in, which is what makes "play kro" mean "press play" rather than "find a video".
+PAGE_CASES: list[tuple[str, str, Grader, list[Any]]] = [
+    ("play", "play kro", clicks("play"), on_a_page()),
+    ("play", "chala do isko", clicks(), on_a_page()),
+    ("play", "video play karo", clicks("play"), on_a_page()),
+    ("play", "search box pe click karo", clicks("search"), on_a_page()),
+    ("scroll", "scroll kro", scrolls("down"), on_a_page()),
+    ("scroll", "neeche scroll karo", scrolls("down"), on_a_page()),
+    ("scroll", "upar scroll karo", scrolls("up"), on_a_page()),
+    ("scroll", "thoda neeche jao", scrolls("down"), on_a_page()),
+    ("play", "youtube pe naya video kholo", has("browser.navigate", url="youtube"), on_a_page()),
+    ("play", "video dobara chalao", clicks(), on_a_page()),
+]
+"""The last two keep the old tools honest, which is the other half of the section.
+
+`browser.navigate` is still the answer to a request to *go* somewhere, and the new tools must not have
+swallowed it. "video dobara chalao" is the mirror image: pressing play again on the page in front of the
+user, which is a click and must not become a fresh search for the video - that is the exact error
+`TURN_REMINDER`'s continuation sentence was added to stop.
+"""
+
 SECTIONS = (
     ("everyday commands (must not regress)", EVERYDAY),
-    ("PC control: power, Wi-Fi/Bluetooth, screenshot", PC_CONTROL),
+    ("PC control: power, Wi-Fi/Bluetooth, screenshot, split", PC_CONTROL),
     ("must not fire a tool, or lose 'band karo' = close", MUST_NOT_FIRE),
     ("fresh facts are searched, settled ones are not", FRESH_FACTS),
+    ("a page is already open: act on it, do not open or search again", PAGE_CASES),
 )
 
 CONVERSATION: list[tuple[str, Grader]] = [
@@ -501,6 +630,10 @@ CONVERSATION: list[tuple[str, Grader]] = [
     ("rename a.txt to b.txt", has("system.file_operations", operation="rename")),
     ("delete report.txt", has("system.delete_file")),
     ("google par python tutorial search karo", any_of_tools("web.search", "browser.search")),
+    ("youtube kholo", any_of_tools("browser.navigate", "browser.open", "browser.search")),
+    ("play kro", clicks()),
+    ("scroll kro", scrolls("down")),
+    ("upar scroll karo", scrolls("up")),
     ("volume badhao", has("system.volume_control", action="increase")),
     ("bluetooth band karo", radio("bluetooth", "off")),
     ("volume kitna hai", has("system.volume_control", action="get")),
@@ -567,14 +700,27 @@ def _shown(calls: Calls, width: int = 60) -> str:
     return " | ".join(f"{name} {json.dumps(args, ensure_ascii=False)[:width]}" for name, args in calls) or "(no tool)"
 
 
-def _matching(cases: list[tuple[str, str, Grader]], only: str | None) -> list[tuple[str, str, Grader]]:
+def _split(case: tuple) -> tuple[str, str, Grader, list[Any] | None]:
+    """A case as (group, command, grader, history), whether it was written with a history or not.
+
+    A case with a fourth element is asked inside that conversation, which is how "play kro" can mean
+    pressing play on a page that is open. Without one, it is asked with no history, as every case in
+    this script was until the browser ones were added.
+    """
+    return case[0], case[1], case[2], case[3] if len(case) > 3 else None
+
+
+def _matching(cases: list[tuple], only: str | None) -> list[tuple]:
     """The cases whose group or command contains `only` (any case), or all of them."""
     needle = (only or "").strip().lower()
     return [case for case in cases if not needle or needle in case[0].lower() or needle in case[1].lower()]
 
 
 async def check_single(rig: Rig, only: str | None = None) -> int:
-    print("SINGLE COMMANDS: each on its own, no history" + (f" (only those matching {only!r})" if only else ""))
+    print(
+        "SINGLE COMMANDS: each on its own, no history except where a case names a conversation"
+        + (f" (only those matching {only!r})" if only else "")
+    )
     if not any(_matching(cases, only) for _, cases in SECTIONS):
         print(f"  No command matches {only!r}.\n")
         return 1
@@ -586,8 +732,8 @@ async def check_single(rig: Rig, only: str | None = None) -> int:
             continue
         print(f"\n  {title}")
         good = 0
-        for group, text, grader in cases:
-            outcome = await rig.ask(text)
+        for group, text, grader, history in map(_split, cases):
+            outcome = await rig.ask(text, history)
             if outcome.turn is None:
                 failures += 1
                 print(f"    FALLBACK {group:<10} {text!r}: the model did not answer, so MJ would have used the keyword router")

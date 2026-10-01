@@ -8,12 +8,21 @@ call and with what arguments - whether it's actually allowed to run is decided h
 same as everywhere else in the app. A confirmation raised this way is not voice-specific:
 it's the same CONFIRMATION_REQUIRED event and DB row the text chat's ConfirmationModal
 already renders, so it shows up there regardless of which channel triggered it.
+
+The run is also bounded the same way it is everywhere else. `run_task` used to be awaited bare
+here, while every text entry point wraps the identical call in `asyncio.wait_for`
+(LLMTurnRunner.execute, ConfirmationFlow._run): a tool that hung left the voice session
+awaiting it with nothing else being read, for as long as the tool cared to take. This uses that
+same call - `AGENT_RUN_TIMEOUT_SECONDS`, timed out into the same FAILED AgentResult worded
+"Timed out after N seconds." - rather than a second timeout idea of its own.
 """
 
+import asyncio
 import uuid
 from typing import Any
 
 from mj.agent.controller import get_default_agent_controller
+from mj.agent.events import emit_agent_event
 from mj.agent.models import AgentResult, AgentState, AgentStatus
 from mj.agent.outcome_text import outcome_text
 from mj.domain.task import Task, TaskStep
@@ -88,7 +97,19 @@ async def execute_voice_tool_call(
         task_id=task_id,
     )
 
-    result = await controller.loop.run_task(task, state, exec_context)
+    timeout = controller.config.AGENT_RUN_TIMEOUT_SECONDS
+    try:
+        result = await asyncio.wait_for(controller.loop.run_task(task, state, exec_context), timeout=timeout)
+    except TimeoutError:
+        # Worded and reported exactly as a text turn's timeout is, so the same thing is said
+        # whichever channel ran the tool: `_tool_result_payload` turns this summary into what
+        # Live is told, and Live speaks it.
+        summary = f"Timed out after {timeout:.0f} seconds."
+        await emit_agent_event(
+            "AGENT_FAILED", {"agent_run_id": state.agent_run_id, "task_id": task.task_id, "error": summary}
+        )
+        result = AgentResult(status=AgentStatus.FAILED, task_id=task.task_id, summary=summary, error="AGENT_TIMEOUT")
+
     outcome = outcome_of(task)
     if outcome:
         result.metadata["outcome"] = outcome

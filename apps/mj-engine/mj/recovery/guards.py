@@ -129,7 +129,17 @@ class RecoveryGuard:
         disallowed_tools = {"powershell", "cmd", "bash", "sh", "exec", "eval", "shell"}
         if strat_val == RecoveryStrategy.ALTERNATIVE.value:
             alt = getattr(decision, "alternative_tool", None)
-            if not alt or not self.registry.has(alt):
+            # Two different problems, and they used to be reported as one. "Nothing was proposed"
+            # and "what was proposed is not registered" call for completely different fixes, so
+            # say which it is - reporting both as a registration problem sends you looking in the
+            # registry when the real answer is that no alternative was ever chosen.
+            if not alt:
+                return False, (
+                    "The alternative-tool strategy was chosen without naming an alternative tool. "
+                    "There is nothing registered to switch to, so recovery cannot continue - and "
+                    "the original failure, not this, is what needs looking at."
+                )
+            if not self.registry.has(alt):
                 return False, f"Alternative tool '{alt}' is not registered in ToolRegistry."
             if any(dis in alt.lower() for dis in disallowed_tools):
                 return False, f"Execution of dangerous tool '{alt}' is strictly prohibited by security guard."

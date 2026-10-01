@@ -19,6 +19,7 @@ from mj.core.errors import AIException, InvalidRequestException
 from mj.core.logging import get_logger
 from mj.core.session_logger import log_session_activity
 from mj.entities import get_entity_service
+from mj.memory import MemorySaveOutcome, run_turn_memory
 from mj.nlp import get_nlp_service
 from mj.nlp.command_matcher import is_clear_chat_command
 from mj.persistence.database import get_db_manager
@@ -83,6 +84,14 @@ class WSResponseCompleteMessage(BaseModel):
         default=False,
         description="True when the provider stopped generation at the token budget",
     )
+    memory: MemorySaveOutcome | None = Field(
+        default=None,
+        description=(
+            "What became of the memory this turn tried to keep. Optional, like `truncated`: a turn that "
+            "never reached memory work (an interrupt, a cleared chat) leaves it unset. `error` is set "
+            "only when the memory store itself failed."
+        ),
+    )
 
 
 class WSErrorDetail(BaseModel):
@@ -116,6 +125,7 @@ async def _stream_llm_turn(
     interrupt_event: asyncio.Event,
     context_manager: Any,
     working_context_manager: Any,
+    memory: MemorySaveOutcome | None = None,
 ) -> None:
     """Stream one `LLMTurn` to the client, then persist what was said.
 
@@ -123,6 +133,10 @@ async def _stream_llm_turn(
     and yields the outcome, so from here a chat answer and an action look the same: text deltas, then done.
     RESPONSE_START goes out with the first text rather than up front, so the UI keeps showing "working"
     while an action runs instead of an empty message bubble.
+
+    `memory` is the turn's memory-save outcome, already settled by the caller before generation began.
+    It rides on the completion message so every route through this handler reports it, not just the
+    keyword-routed one.
     """
     accumulated: list[str] = []
     stream_filter = StreamTextFilter()
@@ -199,7 +213,9 @@ async def _stream_llm_turn(
 
     await websocket.send_json(
         WSResponseCompleteMessage(
-            request_id=request_id, truncated=is_truncated(turn.finish_reason) and not interrupted
+            request_id=request_id,
+            truncated=is_truncated(turn.finish_reason) and not interrupted,
+            memory=memory,
         ).model_dump()
     )
 
@@ -400,18 +416,19 @@ async def websocket_chat_endpoint(
                 conv_id: str | None = None
                 raw_history = []
                 memory_context: list[dict] = []
+                memory_outcome: MemorySaveOutcome | None = None
                 # Defaults stand if the transaction below fails, so a database problem
                 # degrades MJ to its shipped behaviour rather than breaking the reply.
                 preferences = UserPreferences()
+                previous_text: str | None = None
 
                 # ==========================================
-                # Transaction 1: Persist User Message, Fetch History & Long-Term Memory
+                # Transaction 1: Persist User Message & Fetch History
                 # ==========================================
 
                 try:
                     async with db_manager.session() as db:
                         from mj.memory.extractor import previous_user_message
-                        from mj.memory.manager import get_memory_manager
                         from mj.persistence.service import PersistenceService
                         from mj.preferences import load_preferences
 
@@ -437,16 +454,44 @@ async def websocket_chat_endpoint(
                             conversation_id=conv_id,
                             limit=settings.AI_HISTORY_LIMIT,
                         )
-
-                        memory_manager = get_memory_manager()
-                        if preferences.memory_capture_enabled:
-                            # A "remember this" with nothing else in it means what the user said just before it.
-                            await memory_manager.process_explicit_memory(
-                                text=user_text, db=db, previous_text=previous_user_message(raw_history)
-                            )
-                        memory_context = await memory_manager.get_memory_context(query=user_text, db=db)
+                        # A "remember this" with nothing else in it means what the user said just before it.
+                        previous_text = previous_user_message(raw_history)
                 except Exception:
                     logger.exception("Failed to persist user message in Transaction 1")
+
+                # ==========================================
+                # Transaction 1b: Long-Term Memory
+                # ==========================================
+                #
+                # Its own transaction, deliberately. The save used to run inside the transaction above
+                # under one `except Exception`, so anything it raised rolled the user's own message back
+                # with it: the turn was answered and persisted, with no trace of the question that caused
+                # it. A memory store that is unavailable now costs the reply its memory context and
+                # nothing else, and says so instead of failing quietly.
+
+                async with db_manager.session() as memory_db:
+                    memory_outcome, memory_context = await run_turn_memory(
+                        text=user_text,
+                        previous_text=previous_text,
+                        capture_enabled=preferences.memory_capture_enabled,
+                        db=memory_db,
+                    )
+
+                if memory_outcome.failed:
+                    logger.error(
+                        "Long-term memory failed for turn %s; answering without it: status=%s error=%s",
+                        req_id,
+                        memory_outcome.status,
+                        memory_outcome.error,
+                    )
+                log_session_activity(
+                    session_id=session_id,
+                    event="MEMORY_CAPTURE",
+                    details=(
+                        f"status={memory_outcome.status} memory_id={memory_outcome.memory_id} "
+                        f"failed={memory_outcome.failed}"
+                    ),
+                )
 
                 # ==========================================
                 # AgentController Routing & Execution Pipeline
@@ -491,6 +536,7 @@ async def websocket_chat_endpoint(
                             interrupt_event=interrupt_event,
                             context_manager=context_manager,
                             working_context_manager=working_context_manager,
+                            memory=memory_outcome,
                         )
                     except AIException as ai_err:
                         logger.warning("AI error during model-driven turn: %s", ai_err.message)
@@ -529,7 +575,9 @@ async def websocket_chat_endpoint(
                     # mid-execution was allowed to finish - stopping a half-written file
                     # is worse than a wasted step - but MJ stays silent rather than
                     # answering something the user already moved on from.
-                    await websocket.send_json(WSResponseCompleteMessage(request_id=req_id).model_dump())
+                    await websocket.send_json(
+                        WSResponseCompleteMessage(request_id=req_id, memory=memory_outcome).model_dump()
+                    )
                     continue
 
                 accumulated_chunks: list[str] = []
@@ -625,6 +673,7 @@ async def websocket_chat_endpoint(
                             WSResponseCompleteMessage(
                                 request_id=req_id,
                                 truncated=is_truncated(getattr(provider, "last_stream_finish_reason", None)),
+                                memory=memory_outcome,
                             ).model_dump()
                         )
 
@@ -673,6 +722,7 @@ async def websocket_chat_endpoint(
                             WSResponseCompleteMessage(
                                 request_id=req_id,
                                 truncated=False,
+                                memory=memory_outcome,
                             ).model_dump()
                         )
 

@@ -18,6 +18,7 @@ from mj.recovery.models import (
     DiagnosisResult,
     FailureClass,
     RecoveryAttempt,
+    RecoveryDecision,
     RecoveryPlan,
     RecoveryResult,
     RecoveryStatus,
@@ -241,11 +242,38 @@ class RecoveryEngine:
             # 4. Strategy Selection from Registry
             strategy = self.strategy_registry.select_strategy(diagnosis, rec_context)
 
+            # A NOT_FOUND diagnosis always recommends the alternative-tool strategy, but the
+            # diagnosis has no way to know whether an alternative is registered. When none is,
+            # that strategy has nothing to switch to, and running it would abort with a complaint
+            # about a tool that was never named - burying the actual failure. The diagnosis lists
+            # ABORT as a candidate for exactly this case, so step over to it.
+            if strategy.name == RecoveryStrategy.ALTERNATIVE and not rec_context.alternative_tool:
+                strategy = self.strategy_registry.select_first_available(
+                    diagnosis, exclude={RecoveryStrategy.ALTERNATIVE}
+                )
+
+            # The concrete decision that is about to run, so the guard inspects what actually
+            # executes rather than the recommendation it was derived from.
+            #
+            # The guard used to be handed `diagnosis` here. It read `recommended_strategy` off
+            # that, then asked the same object for `alternative_tool` - a field a DiagnosisResult
+            # never has. So every NOT_FOUND recovery was rejected with "Alternative tool 'None'
+            # is not registered in ToolRegistry", which hid the real failure behind a nonsense
+            # one: ordinary commands like "open calculator" died with that as the only reason.
+            # The alternative is on the context, which is where the strategy reads it from too.
+            plan_decision = RecoveryDecision(
+                strategy=strategy.name,
+                reason=diagnosis.reason,
+                alternative_tool=rec_context.alternative_tool,
+                retry_allowed=strategy.name
+                in {RecoveryStrategy.RETRY, RecoveryStrategy.BOUNDED_RETRY},
+            )
+
             # 5. Guard & Safety Validation
             recent_fps = self.history.get_fingerprints(recovery_id)
             recent_strats = self.history.get_strategy_history(recovery_id)
             is_safe, guard_reason = self.guard.validate_plan(
-                decision=diagnosis,
+                decision=plan_decision,
                 attempt_number=attempt,
                 max_attempts=max_attempts,
                 recent_fingerprints=recent_fps,

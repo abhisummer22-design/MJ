@@ -626,8 +626,45 @@ ESCALATED_POLICIES: Final[dict[str, ToolPolicy]] = {
 }
 """Policies a tool moves to when what it is asked to do is more serious than the tool's usual work."""
 
-_DELETE_OPERATIONS = frozenset({"delete", "del", "remove", "erase"})
-"""Values of a file tool's `operation` argument that destroy the source."""
+_DESTRUCTIVE_INTENT_WORDS = (
+    "delete",
+    "del",
+    "remove",
+    "erase",
+    "hatao",
+    "hata do",
+    "mitao",
+    "mita do",
+    "khatam",
+)
+"""Free-text intent words, matched as substrings of the user's own words.
+
+Deliberately not the whole alias set: substring-matching `rm` would fire on "confirm", "information"
+and "warm" and demand confirmation for harmless requests. The exact check below is what guarantees
+no destructive spelling is missed; this is only a backstop for a call whose `operation` is absent or
+misspelled, so it is allowed to be approximate.
+
+The spaced forms are here because Hinglish splits the imperative - someone asking to remove a file
+says "hata do", not "hatao", and matching only the joined spelling misses the phrasing this project
+actually hears.
+"""
+
+
+def _delete_operation_spellings() -> frozenset[str]:
+    """Every `operation` value that destroys the source, taken from the file tool's own alias map.
+
+    This used to be a hand-written set of four spellings while the tool accepted eight, so `rm`,
+    `hatao`, `mitao` and `khatam` were never classified as destructive and deleted a file with no
+    confirmation at all. `operation` is a required enum, so the alias map is the complete set of
+    ways to reach DELETE - deriving from it means a new destructive alias cannot be added without
+    also being classified.
+
+    Imported inside the function for the same reason the power and radio checks below do it: the
+    tool models sit downstream of this module.
+    """
+    from mj.tools.system.files.models import DELETE_OPERATION_SPELLINGS
+
+    return DELETE_OPERATION_SPELLINGS
 
 
 def assess_tool_risk(
@@ -649,8 +686,8 @@ def assess_tool_risk(
             t_lower = text_or_target.lower()
             goal_lower = route_decision.goal.lower() if route_decision else ""
             operation = str((arguments or {}).get("operation") or "").strip().lower()
-            if operation in _DELETE_OPERATIONS or any(
-                w in t_lower or w in goal_lower for w in ("delete", "del", "remove", "erase", "hatao", "mitao")
+            if operation in _delete_operation_spellings() or any(
+                w in t_lower or w in goal_lower for w in _DESTRUCTIVE_INTENT_WORDS
             ):
                 del_policy = DEFAULT_TOOL_POLICIES["system.delete_file"]
                 return del_policy.risk_level, del_policy.side_effect, del_policy

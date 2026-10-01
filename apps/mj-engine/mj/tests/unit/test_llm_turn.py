@@ -547,7 +547,7 @@ async def test_more_calls_than_the_limit_are_not_run_and_the_user_is_told():
     provider = FakeProvider([ToolCallsReady(many)], text("ok"))
     harness = Harness(provider)
 
-    await harness.run("go")
+    await harness.run("volume 30 kar do")
 
     assert len(harness.tasks[0].steps) == MAX_PLAN_STEPS
     assert "at most" in provider.requests[1].messages[-1].content
@@ -617,7 +617,7 @@ async def test_a_bad_call_alongside_a_good_one_runs_only_the_good_one():
     )
     harness = Harness(provider)
 
-    await harness.run("go")
+    await harness.run("volume mute karo")
 
     assert [s.tool_call.tool_name for s in harness.tasks[0].steps if s.tool_call] == ["system.volume_control"]
     report = provider.requests[1].messages[-1].content
@@ -1064,3 +1064,97 @@ def test_the_reminder_tells_the_model_not_to_ask_whether_to_proceed():
     assert "are you sure" in lowered  # naming the question is what made the difference
     assert "the app itself asks the user" in lowered  # and saying who does ask
     assert "mistake" in lowered  # and calling an earlier question wrong
+
+
+# ==========================================
+# One rule about asking, and one about a follow-up
+# ==========================================
+
+
+def test_there_is_one_rule_about_asking_and_the_two_halves_of_it_agree():
+    """The guidance and the reminder were 22 lines apart and pulled opposite ways.
+
+    `TOOL_USE_GUIDANCE` said to "ask one short question instead of calling" whenever a detail was "missing or
+    unclear", while `TURN_REMINDER` banned asking in any language. A small model reads both and picks one:
+    asked-instead-of-acting won, and it repeated one clarification ("please poora sentence likhein") four
+    times in a session. There is now one rule in both places, and it gives the same answer either way: a
+    question is for a detail the user must supply and cannot be guessed, and nothing else.
+    """
+    guidance, reminder = TOOL_USE_GUIDANCE.lower(), TURN_REMINDER.lower()
+
+    assert "missing or unclear" not in guidance, "the old 'ask instead of calling' rule is still here"
+    assert "ask one short question instead of calling" not in guidance
+    # The guidance now names the one reason a question is for, and bounds it by what cannot be guessed.
+    assert "a detail the user must supply" in guidance and "cannot guess" in guidance
+    assert "act on the rest" in guidance  # acting is still the default, not asking
+    # The two things that are never a question are excluded in both places, so neither pulls the other way.
+    assert "never ask whether to go ahead" in guidance
+    assert "never ask again" in guidance and "already asked" in guidance
+    assert "or whether to proceed" in reminder  # the measured sentence, kept word for word
+    assert "already asked for is not a reason to ask again" in reminder
+
+
+def test_the_reminder_was_added_to_and_not_swapped_for_a_shorter_one():
+    """Measured: a shorter reminder left 18 of 36 slipping after one slip, where the long one left 0 of 108.
+
+    So the two new rules are appended to the measured wording, which is still there word for word, and the
+    multi-turn structure the model was tuned on is untouched.
+    """
+    measured = (
+        "Do not ask 'are you sure?' or whether to proceed, in any language: call the function, and the app "
+        "itself asks the user if that is needed. If an earlier reply asked such a question, that was a "
+        "mistake: do not repeat it."
+    )
+
+    assert measured in TURN_REMINDER
+    assert TURN_REMINDER.startswith("\n\n[MJ note: if this asks for an action on the PC")
+    assert TURN_REMINDER.endswith("]")
+
+
+def test_the_model_is_told_a_short_follow_up_means_the_page_that_is_open():
+    """A song asked to be played on an already-open YouTube was searched for again, and no rule said not to.
+
+    The rule lives in `TURN_REMINDER`, which is the message a small model reads last, and points at
+    browser__click and browser__scroll rather than at opening or searching again.
+    """
+    assert "browser__click" in TURN_REMINDER and "browser__scroll" in TURN_REMINDER
+    assert "play kro" in TURN_REMINDER and "scroll kro" in TURN_REMINDER
+    assert "page that is open" in TURN_REMINDER
+    assert "not opening or searching again" in TURN_REMINDER
+
+
+def test_the_guidance_says_what_the_two_new_browser_tools_are_for():
+    """Where they apply, and that they do not replace the tool that opens or finds something."""
+    assert "browser__click" in TOOL_USE_GUIDANCE and "browser__scroll" in TOOL_USE_GUIDANCE
+    assert "already open" in TOOL_USE_GUIDANCE
+    assert "Everything else still goes through the tool that opens or finds it" in TOOL_USE_GUIDANCE
+
+
+def test_a_follow_up_is_not_described_so_broadly_that_it_stops_meaning_open():
+    """Measured on the real model (HANDOVER 4.5 gate), and it cost 7 of 35 to find out.
+
+    An earlier wording said "a short follow-up is not a fresh request" and told the model that "play kro"
+    means act rather than open. Every "kholo" command then stopped meaning OPEN: "calculator kholo" became
+    system__window_control action=find, "chrome kholo" became browser.open at chrome.com, and "downloads
+    folder kholo" became a window find. 28 of 35, against 35 of 35 for the catalogue alone with the old
+    prompt. "kholo" is an explicit open verb in the rules below, so the follow-up rule has to be worded
+    around it rather than against it, which is why it names a page that is open and stops there.
+    """
+    guidance = TOOL_USE_GUIDANCE.lower()
+
+    assert "is not a fresh request" not in guidance, "this wording broke every 'kholo' command"
+    assert "not open or search for it again" not in guidance
+    # What the wording has to leave alone: the verb glossary that says kholo means open.
+    assert "kholo, chalu karo, chalao = open or start" in TOOL_USE_GUIDANCE
+
+
+def test_the_model_is_told_not_to_ask_a_second_time_for_the_same_detail():
+    """Nothing said it had already asked, so it did: one clarification sentence appeared four times.
+
+    Both places name it - an earlier reply that asked is not a reason to ask again - and the reminder also
+    says what to do instead, because "do not repeat it" alone leaves the model with nothing to put in its
+    reply.
+    """
+    for text in (TOOL_USE_GUIDANCE.lower(), TURN_REMINDER.lower()):
+        assert "already asked" in text, "an earlier question is not recognised as one"
+    assert "name what is missing and stop" in TURN_REMINDER.lower()

@@ -1,6 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Annotated
 
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mj.confirmation.http_gate import (
+    ConfirmationUnavailableError,
+    PendingConfirmation,
+    raise_confirmation,
+    step_target,
+)
+from mj.core.logging import get_logger
+from mj.domain.enums import RiskLevel
+from mj.persistence.database import get_db_session
 from mj.security.auth import require_auth
+from mj.security.models import PermissionDecisionType, PermissionEvaluationInput
+from mj.security.policies import SecurityPolicyEvaluator
 from mj.tools.system.adapters.windows import WindowsAdapter
 from mj.tools.system.audio.errors import (
     AudioDeviceUnavailableError,
@@ -88,6 +103,11 @@ from mj.tools.system.windows.service import WindowsWindowService
 
 
 router = APIRouter(prefix="/system", tags=["System"], dependencies=[Depends(require_auth)])
+logger = get_logger("mj.api.system")
+
+FILE_OPERATION_TOOL = "system.file_operations"
+"""The registered tool this route's payload is. Named once: the held task, the confirmation and the policy all
+have to agree on it, and an approval is bound to the tool name the policy asked about."""
 
 # Default system adapter instance for API reporting
 _system_adapter = WindowsAdapter()
@@ -412,12 +432,51 @@ async def manage_desktop_window(
 @router.post(
     "/files/operations",
     response_model=FileOperationResultData,
+    responses={
+        202: {"model": PendingConfirmation, "description": "Held until its confirmation is approved; nothing run yet."},
+        503: {"description": "The confirmation could not be recorded, so the operation was not attempted."},
+    },
     summary="Execute controlled local filesystem operations: rename, copy, move, delete",
 )
 async def perform_file_operation(
     payload: FileOperationArgs,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> FileOperationResultData:
-    """Execute controlled filesystem operation on local host with validation and verification."""
+    """Execute controlled filesystem operation on local host with validation and verification.
+
+    An operation that needs confirmation is held, not executed and not refused. This route used to call the
+    file service directly, so a `delete` over HTTP removed a file with no policy evaluation and nothing to
+    approve - the exact request the assistant stops and asks about went straight through when it arrived by HTTP
+    instead. It now asks: the call is recorded as a one-step task, a confirmation is raised through the same
+    service, sweeper and approve/reject routes the assistant's own questions use, and the operation happens only
+    if that confirmation is approved - bound to this operation, this source and this destination, so an approval
+    for one file is no use for another (see `mj.confirmation.http_gate`). Non-destructive operations and dry runs
+    are unaffected.
+    """
+    # A dry run returns before the service touches disk, so it stays open - checking what a delete
+    # would do is the safe way to use this endpoint for one.
+    if not payload.dry_run:
+        arguments = {
+            "operation": payload.operation.value,
+            "source": payload.source,
+            "destination": payload.destination,
+            "force": payload.force,
+        }
+        decision = SecurityPolicyEvaluator().evaluate(
+            PermissionEvaluationInput(
+                tool_name=FILE_OPERATION_TOOL,
+                target=payload.source,
+                action_arguments=arguments,
+            )
+        )
+        if decision.decision == PermissionDecisionType.DENY:
+            raise HTTPException(
+                status_code=403,
+                detail=decision.reason or f"Operation not permitted: {payload.operation.value}",
+            )
+        if decision.decision == PermissionDecisionType.REQUIRE_CONFIRMATION:
+            return await _hold_until_confirmed(payload, decision.risk_level, decision.reason, arguments, db)
+
     try:
         return await _file_operations_service.execute_action(
             operation=payload.operation,
@@ -442,6 +501,64 @@ async def perform_file_operation(
         raise HTTPException(status_code=504, detail=err.message) from err
     except (FileOperationError, Exception) as err:
         raise HTTPException(status_code=500, detail=f"File operation failed: {err}") from err
+
+
+async def _hold_until_confirmed(
+    payload: FileOperationArgs,
+    risk_level: RiskLevel,
+    reason: str,
+    arguments: dict[str, object],
+    db: AsyncSession,
+) -> JSONResponse:
+    """Answer with the question instead of doing the work, and nothing on disk changes.
+
+    An approval for this confirmation runs exactly `arguments` through the agent's own loop, or does not run at
+    all; declining or letting it run out of time leaves the file as it is.
+    """
+    source = payload.source
+    operation = payload.operation.value
+    what = f"{operation} '{source}'"
+    if payload.destination:
+        what += f" to '{payload.destination}'"
+    try:
+        item = await raise_confirmation(
+            db=db,
+            tool_name=FILE_OPERATION_TOOL,
+            arguments=dict(arguments),
+            title=f"Confirm: {operation} {source}",
+            description=f"{reason} Approving this runs exactly one operation: {what}.",
+            user_request=f"{operation} {source}",
+            risk_level=risk_level,
+            target=step_target(dict(arguments)),
+        )
+    except ConfirmationUnavailableError as err:
+        # Neither half could be written, so there is nothing to approve. Saying 202 here would promise an
+        # approval that could never be honoured; the operation is refused instead, which is what it came to.
+        logger.error("Could not raise a confirmation for %s: %s", what, err)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"'{operation}' needs confirmation and the confirmation could not be recorded, so it was not "
+                "attempted. Nothing was changed."
+            ),
+        ) from err
+
+    return JSONResponse(
+        status_code=202,
+        content=PendingConfirmation(
+            operation=operation,
+            source=source,
+            destination=payload.destination,
+            confirmation_id=item.confirmation_id,
+            confirmation_url=f"/confirmations/{item.confirmation_id}",
+            expires_at=item.expires_at,
+            message=(
+                f"Nothing has been done yet: {what} is waiting for confirmation. Approve "
+                f"{item.confirmation_id} at /confirmations/{item.confirmation_id} to carry it out, or reject it "
+                "there to leave everything as it is."
+            ),
+        ).model_dump(mode="json"),
+    )
 
 
 

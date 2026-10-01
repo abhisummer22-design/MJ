@@ -184,13 +184,22 @@ def test_chat_route_normal_message_calls_ai(tmp_path):
 
 
 def test_voice_tool_registration():
-    """Verify system.clear_chat is registered and visible to Gemini Live voice."""
+    """system.clear_chat is registered, and voice is offered the curated text-chat catalogue.
+
+    It is deliberately not *in* that catalogue: voice used to be offered all 51 registered tools
+    where text chat is offered 21, which put this one on the channel with no transcript check and
+    no argument stripping. Clearing the conversation is a thing the user says to the chat box
+    (intercepted in chat.py/ws.py before the AI provider, and routed in the agent controller), not
+    a tool for a voice turn to be handed. The curated set is the gate; see
+    test_voice_tool_safety.py.
+    """
     registry = get_default_tool_registry()
     assert registry.has("system.clear_chat")
 
     declarations = build_function_declarations(registry)
     decl_names = [d.name for d in declarations]
-    assert "system__clear_chat" in decl_names
+    assert "system__clear_chat" not in decl_names
+    assert "system__delete_file" in decl_names  # the curated list is what is offered, not the registry
 
 
 def test_voice_tool_executor_clear_chat(tmp_path):

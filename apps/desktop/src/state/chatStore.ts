@@ -120,28 +120,40 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   finishStreaming: (id: string, truncated: boolean = false) => {
-    set((state) => ({
-      messages: state.messages.map((msg) =>
-        msg.id === id ? { ...msg, isStreaming: false, truncated } : msg
-      ),
-      isStreaming: false,
-      streamingMessageId: null,
-      isLoading: false,
-    }));
+    set((state) => {
+      const closesTheActiveStream = state.streamingMessageId === id;
+      return {
+        messages: state.messages.map((msg) =>
+          msg.id === id ? { ...msg, isStreaming: false, truncated } : msg
+        ),
+        // A completion for some other answer closes only its own bubble. Releasing the global
+        // streaming flags here used to freeze the answer the user is actually watching - its
+        // bubble stayed marked streaming forever while the app reported itself idle - because a
+        // background turn (an expired-confirmation notice, say) finished alongside a live one.
+        ...(closesTheActiveStream
+          ? { isStreaming: false, streamingMessageId: null, isLoading: false }
+          : {}),
+      };
+    });
   },
 
   finishStreamingWithError: (id: string, errorMessage: string) => {
-    set((state) => ({
-      // If some text already streamed in before the error, keep it as-is - only an
-      // empty bubble (error hit before any token arrived) gets the error text, so a
-      // partially-completed answer is never overwritten with the error message.
-      messages: state.messages.map((msg) =>
-        msg.id === id ? { ...msg, content: msg.content || `⚠️ ${errorMessage}`, isStreaming: false } : msg
-      ),
-      isStreaming: false,
-      streamingMessageId: null,
-      isLoading: false,
-    }));
+    set((state) => {
+      const closesTheActiveStream = state.streamingMessageId === id;
+      return {
+        // If some text already streamed in before the error, keep it as-is - only an
+        // empty bubble (error hit before any token arrived) gets the error text, so a
+        // partially-completed answer is never overwritten with the error message.
+        messages: state.messages.map((msg) =>
+          msg.id === id ? { ...msg, content: msg.content || `⚠️ ${errorMessage}`, isStreaming: false } : msg
+        ),
+        // Same rule as finishStreaming: an error on a background turn must not end the answer
+        // the user is reading, or report the app idle while that answer is still streaming.
+        ...(closesTheActiveStream
+          ? { isStreaming: false, streamingMessageId: null, isLoading: false }
+          : {}),
+      };
+    });
   },
 
   setLoading: (isLoading: boolean) => set({ isLoading }),

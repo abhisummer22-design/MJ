@@ -12,6 +12,14 @@ from mj.memory.models import MemoryCandidate
 from mj.memory.policy import evaluate_memory_policy
 from mj.memory.scorer import rank_memories
 from mj.persistence.models.memory import MemoryRecord
+from mj.persistence.models.memory_audit import (
+    ACTION_DELETED,
+    ACTION_FORGOTTEN,
+    ACTION_SUPERSEDED,
+    ACTOR_LOCAL_USER,
+    ACTOR_MJ,
+)
+from mj.persistence.repositories.memory_audit_repository import MemoryAuditRepository, snapshot_of
 from mj.persistence.repositories.memory_repository import MemoryRepository
 
 # Candidate pool size for ranking. Personal long-term memory is expected to stay in the
@@ -37,6 +45,7 @@ class MemoryService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
         self.repository = MemoryRepository(db)
+        self.audit = MemoryAuditRepository(db)
 
     async def remember(
         self,
@@ -75,6 +84,15 @@ class MemoryService:
                 status="ACTIVE",
             )
             for conflict in conflicts:
+                # Recorded before it is superseded: the old value stops being something MJ uses, and
+                # "my browser preference changed" is otherwise unanswerable after the fact.
+                await self.audit.record(
+                    action=ACTION_SUPERSEDED,
+                    memory_id=conflict.id,
+                    actor=ACTOR_MJ,
+                    source="memory.remember",
+                    snapshot_json=snapshot_of(conflict),
+                )
                 await self.repository.supersede(conflict.id)
 
         # 4. Persistence
@@ -155,17 +173,67 @@ class MemoryService:
             embedding=embedding,
         )
 
-    async def forget(self, memory_id: str) -> bool:
+    async def forget(
+        self,
+        memory_id: str,
+        *,
+        actor: str = ACTOR_LOCAL_USER,
+        source: str = "memory.forget",
+    ) -> bool:
         """Soft-delete memory by marking its status as FORGOTTEN."""
         record = await self.repository.get(memory_id)
         if not record:
             return False
+        await self._audit_removal(
+            action=ACTION_FORGOTTEN,
+            record=record,
+            actor=actor,
+            source=source,
+        )
         await self.repository.update(id=memory_id, status="FORGOTTEN")
         return True
 
-    async def delete(self, memory_id: str) -> bool:
-        """Hard delete a memory record."""
+    async def delete(
+        self,
+        memory_id: str,
+        *,
+        actor: str = ACTOR_LOCAL_USER,
+        source: str = "memory.delete",
+    ) -> bool:
+        """Hard delete a memory record.
+
+        The row is gone afterwards, so the audit entry is written first and in the same transaction:
+        a memory cannot be removed without a record of it, and if that record cannot be written the
+        removal does not happen either. Failing closed is the point - the alternative is the failure
+        this log exists to make impossible.
+        """
+        record = await self.repository.get(memory_id)
+        if not record:
+            return False
+        await self._audit_removal(
+            action=ACTION_DELETED,
+            record=record,
+            actor=actor,
+            source=source,
+        )
         return await self.repository.delete(memory_id)
+
+    async def _audit_removal(
+        self,
+        *,
+        action: str,
+        record: MemoryRecord,
+        actor: str,
+        source: str,
+    ) -> None:
+        """Write one append-only entry describing a memory that is about to stop being used."""
+        await self.audit.record(
+            action=action,
+            memory_id=record.id,
+            actor=actor,
+            source=source,
+            snapshot_json=snapshot_of(record),
+        )
 
     async def cleanup_expired(self, now: datetime | None = None) -> int:
         """Deactivate expired memory records."""

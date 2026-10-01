@@ -1,8 +1,9 @@
 """Long-Term Memory Foundation Module (Phase 1 / Step 1.6)."""
 
+from mj.memory.capture import run_turn_memory
 from mj.memory.extractor import MemoryExtractor
 from mj.memory.manager import MemoryManager, get_memory_manager
-from mj.memory.models import MemoryCandidate, MemoryItem, MemorySource, MemoryStatus
+from mj.memory.models import MemoryCandidate, MemoryItem, MemorySaveOutcome, MemorySource, MemoryStatus
 from mj.memory.policy import (
     CASUAL_CHAT_PATTERNS,
     SENSITIVE_PATTERNS,
@@ -22,6 +23,7 @@ __all__ = [
     "MemoryExtractor",
     "MemoryItem",
     "MemoryManager",
+    "MemorySaveOutcome",
     "MemoryService",
     "MemorySource",
     "MemoryStatus",
@@ -31,5 +33,6 @@ __all__ = [
     "get_memory_manager",
     "is_casual_chat",
     "rank_memories",
+    "run_turn_memory",
     "score_memory_relevance",
 ]

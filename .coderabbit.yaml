@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+version: "2"
+language: "en-US"
+tone_instructions: "Be rigorous, precise, and security-focused. Enforce strict invariants for the MJ Voice-First Operating Assistant."
+early_access: false
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: true
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+  tools:
+    ast-grep:
+      enabled: true
+    shellcheck:
+      enabled: true
+
+  # Custom prompt instructions for MJ architecture
+  prompt_instructions: |
+    You are reviewing code for the MJ Voice-First AI Operating Assistant.
+    Follow these review priorities strictly:
+
+    CRITICAL / BLOCKING FINDINGS (Must request changes):
+    1. Authentication & Security Vulnerabilities:
+       - Any FastAPI route under `apps/mj-engine/mj/api/routes` that omits `dependencies=[Depends(require_auth)]` or does not validate `X-MJ-Token`.
+       - Direct database queries or filesystem operations bypassing authentication.
+    2. Policy & Authorization Bypasses:
+       - Any tool execution path that circumvents `SecurityPolicyEvaluator` or fails to register high-risk actions for user confirmation.
+    3. Path Traversal & Command Injection:
+       - File system operations (`apps/mj-engine/mj/tools/system/`) that accept unsanitized paths or allow directory traversal (`..`).
+    4. Secret Exposure:
+       - Plain-text API keys, hardcoded session tokens, passwords, or credentials anywhere in code, tests, or config.
+    5. API Contract & Type Mismatch:
+       - Breaking changes between `@mj/api-contracts`, `@mj/shared-types`, backend FastAPI schemas, and the React desktop frontend.
+    6. Regression in Test Suites:
+       - Any change that deletes or disables existing pytest or vitest tests.
+
+    NON-BLOCKING FINDINGS (Provide suggestions or informational comments only):
+    1. Naming and style suggestions conforming to PEP 8 / TypeScript conventions.
+    2. Formatting, docstring improvements, and inline code comments.
+    3. Optional refactoring, minor performance tweaks, or micro-optimizations that do not affect functionality.
+
+chat:
+  auto_reply: true

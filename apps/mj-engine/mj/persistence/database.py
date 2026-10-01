@@ -15,6 +15,7 @@ import mj.persistence.models  # noqa: F401 Ensure all models are registered on B
 from mj.core.config import Settings, get_settings
 from mj.core.logging import get_logger
 from mj.persistence.base import Base
+from mj.persistence.models.memory_audit import install_append_only_triggers
 
 logger = get_logger("mj.persistence.database")
 
@@ -58,6 +59,11 @@ class DatabaseManager:
             await conn.run_sync(Base.metadata.create_all)
             if "sqlite" in self.database_url:
                 await conn.run_sync(self._add_missing_sqlite_columns)
+                # Not a column, so the additive ALTER path above does not cover it: the append-only
+                # triggers that make the memory audit log impossible to erase have to be put on an
+                # existing database too, and doing it here means they are in place before anything can
+                # write to that table.
+                await conn.run_sync(install_append_only_triggers)
         logger.info("Database schema initialization completed.")
 
     @staticmethod

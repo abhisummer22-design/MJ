@@ -11,6 +11,21 @@ task sat waiting for ever. This is the missing half.
 * Expired (nobody answered in time): the same for a task that would otherwise wait for ever. The chat is told only
   if the expiry was recent; one found long afterwards (when the app starts, say) is only tidied up.
 
+Two faults lived in what these three have in common - a message raised with no connection to whatever the user is
+asking now - and both are fixed here rather than in the prompt:
+
+* An expiry is worded by the engine, never by the model. The model read the report ("NOT RUN", "nobody answered in
+  time") under a turn that still ended in the user's own request for the action, and duly answered the message the
+  report was built from: "kyunki aapne confirm nahi kiya", a refusal the user never gave. Nobody declined anything;
+  a timer ran out. There is no prompt wording that makes an attribution impossible, so the model is not asked: see
+  `_expired_notice`.
+* A run that exceeds `AGENT_RUN_TIMEOUT_SECONDS` is worded by the engine too, for the same reason: the limit is
+  MJ's own, and the model given the same report of NOT RUN steps would explain the silence as the user being slow
+  or silent. A timeout is not anybody's decision and is not anybody's fault. See `_timeout_notice`.
+* A reply that finds a turn already streaming waits for the chat to be free (`_say`). It used to push its own
+  RESPONSE_START with a `resume-...` request id, which the UI takes as the start of the answer it is showing: the
+  notice appeared in the middle of an unrelated exchange.
+
 It all happens in the background: the HTTP request that recorded the answer returns at once, and the result
 reaches the UI the way every other reply does (RESPONSE_START / TEXT_DELTA / RESPONSE_COMPLETE over the event
 bus), so the screen needs no new message type.
@@ -25,8 +40,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from mj.agent.events import emit_agent_event
 from mj.agent.llm_turn import ChatContext, LLMTurnRunner, history_for_model
@@ -36,7 +52,7 @@ from mj.agent.task_store import StoredTaskUnreadableError, cancel_task, load_tas
 from mj.confirmation.models import ConfirmationItem
 from mj.core.config import Settings, get_settings
 from mj.domain.enums import ConfirmationStatus, TaskStatus, TaskStepStatus
-from mj.domain.task import Task
+from mj.domain.task import Task, TaskStep
 from mj.execution.events import emit_execution_event
 from mj.execution.models import ExecutionContext
 
@@ -46,6 +62,9 @@ RunTaskWithApprovals = Callable[
     [Task, AgentState, ExecutionContext, dict[str, ConfirmationItem]], Awaitable[AgentResult]
 ]
 """The controller's AgentLoop, taking the approvals to honour."""
+
+IsBusy = Callable[[str], bool]
+"""Whether a chat turn is streaming for that session right now. Left out, nobody ever is."""
 
 _STILL_WAITING = frozenset(
     {
@@ -59,6 +78,76 @@ _STILL_WAITING = frozenset(
 
 RECENT_EXPIRY = timedelta(minutes=15)
 """An expiry this recent is worth telling the user about; an older one is only cleaned up, quietly."""
+
+NOTICE_GRACE_SECONDS = 30.0
+"""How long a reply waits for a streaming turn to finish before it gives up on reaching the screen.
+
+Longer than any ordinary answer, and no longer than the run timeout behind it, so a slow turn still gets its
+reply and a wedged one cannot hold the notice for ever."""
+
+NOTICE_POLL_SECONDS = 0.25
+"""How often a waiting reply checks whether the chat has become free."""
+
+VOICE_MARKER = "[voice]"
+"""What a request started by voice is prefixed with. It is MJ's marker, not the user's words, so it is not quoted."""
+
+
+def _request_in_one_line(request: str, limit: int = 80) -> str:
+    """The user's own words for the request, short enough to be read as a label on a message about it."""
+    said = " ".join(request.split())
+    if said.startswith(VOICE_MARKER):
+        said = said[len(VOICE_MARKER) :].strip()
+    return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
+
+
+def _expired_notice(task: Task, step: TaskStep | None) -> str:
+    """What is said about a confirmation nobody answered, in the engine's own words.
+
+    A timeout is not a decision, and the wording must not let anyone read it as one: the model was asked to
+    word this and answered "kyunki aapne confirm nahi kiya" - the user declining an action they had not
+    declined, over a timer they had never seen. So there is no model in this path at all, and the message says
+    plainly that the question ran out before it was answered and that nothing was declined.
+
+    It is also a message about one particular request, arriving whenever the sweep happened to reach it, so it
+    names the request in the user's own words. Someone who has moved on to a different question can then see at
+    once that this is not the answer to it (see `_say`, which is what used to put it mid-exchange).
+    """
+    said = _request_in_one_line(task.user_request)
+    what = f" ({step.description})" if step is not None else ""
+    return (
+        f"Background update about an earlier request ({said}). "
+        f"Nobody answered in time, so it was not done{what}. "
+        "The confirmation ran out before anyone answered it, so nothing was declined or refused. "
+        "Ask me again whenever and I will put the question to you once more."
+    )
+
+
+def _timeout_notice(task: Task, step: TaskStep | None, seconds: float, done: list[TaskStep]) -> str:
+    """What is said when an approved run takes longer than MJ's own limit allows.
+
+    The same fault as an expiry, one step further along, and fixed the same way: the run hit a limit the engine
+    set for itself, so no model is asked what to make of it. Given a report of `NOT RUN` steps against a request
+    that was still live, the model duly answers that request - and "I stopped because you took too long" is as
+    untrue as "you did not confirm" was for a timer, and it blames the user for MJ's own arithmetic.
+
+    So the engine says what it knows: it was MJ's time limit, it names how far the run got, and it makes no claim
+    about the user at all. As with an expiry, this is English whatever the user writes in - a Hinglish user gets
+    an English notice, which is the lesser fault next to being told a timeout was their doing.
+    """
+    said = _request_in_one_line(task.user_request)
+    what = f" ({step.description})" if step is not None else ""
+    if done:
+        progress = "It got as far as " + "; ".join(s.description for s in done) + ", and the rest did not finish."
+    else:
+        progress = "Nothing was done: the run was stopped before its first action finished."
+    return (
+        f"Background update about an earlier request ({said}). "
+        f"MJ's own limit of {seconds:g} seconds for a single run ran out{what}, so I stopped the run there. "
+        f"{progress} "
+        "That was MJ's limit, not anything to do with you: nothing you said, or did not say, caused it, and "
+        "nothing was declined or refused. "
+        "Ask me again whenever and I will put the question to you once more."
+    )
 
 
 def _expired_recently(item: ConfirmationItem) -> bool:
@@ -79,23 +168,29 @@ class ConfirmationFlow:
         runner: LLMTurnRunner,
         config: AgentPolicyConfig,
         settings_factory: Callable[[], Settings] = get_settings,
+        is_busy: IsBusy | None = None,
     ) -> None:
         self._run_task = run_task
         self._runner = runner
         self._config = config
         self._settings_factory = settings_factory
-        self._jobs: set[asyncio.Task[AgentResult | None]] = set()
+        self._is_busy = is_busy or (lambda session_id: False)
+        self._jobs: set[asyncio.Task[Any]] = set()
         self._settling: set[str] = set()
 
     # ----------------------------------------------------------------- entry points
+
+    def _schedule(self, job: Coroutine[Any, Any, Any]) -> None:
+        """Keep a reference to background work so it is not collected half-done, and nobody waits for it here."""
+        started = asyncio.ensure_future(job)
+        self._jobs.add(started)
+        started.add_done_callback(self._jobs.discard)
 
     def schedule(
         self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
     ) -> None:
         """Handle the answer in the background, so the request that recorded it can return at once."""
-        job = asyncio.ensure_future(self.settle(item, settings, announce=announce))
-        self._jobs.add(job)
-        job.add_done_callback(self._jobs.discard)
+        self._schedule(self.settle(item, settings, announce=announce))
 
     async def settle(
         self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
@@ -188,12 +283,14 @@ class ConfirmationFlow:
             },
         )
 
+        timed_out = False
         try:
             result = await asyncio.wait_for(
                 self._run_task(task, state, context, {item.step_id: item}),
                 timeout=self._config.AGENT_RUN_TIMEOUT_SECONDS,
             )
         except TimeoutError:
+            timed_out = True
             summary = f"Timed out after {self._config.AGENT_RUN_TIMEOUT_SECONDS:.0f} seconds."
             await emit_agent_event("AGENT_FAILED", {"agent_run_id": run_id, "task_id": task.task_id, "error": summary})
             result = AgentResult(
@@ -202,6 +299,25 @@ class ConfirmationFlow:
 
         if result.status == AgentStatus.WAITING_CONFIRMATION:
             return result  # a later step asked its own question; that question is what the user needs to see
+
+        if timed_out:
+            # `notice`, not `problems`: a limit MJ set for itself is not something the user is answerable for, and
+            # the model has no way to word that truthfully - it reads the NOT RUN steps against a request that is
+            # still live and invents a reason, blaming the user for MJ's own timer. See `_timeout_notice`.
+            await self._reply(
+                task,
+                result,
+                [],
+                settings,
+                actions=self._runner.describe_actions(pending, result),
+                notice=_timeout_notice(
+                    task,
+                    step,
+                    self._config.AGENT_RUN_TIMEOUT_SECONDS,
+                    [s for s in task.steps if s.status == TaskStepStatus.COMPLETED],
+                ),
+            )
+            return result
 
         await self._reply(task, result, [], settings, actions=self._runner.describe_actions(pending, result))
         return result
@@ -241,8 +357,8 @@ class ConfirmationFlow:
         await self._tell_the_screen_it_is_over(task, item.step_id, "expired")
         if announce if announce is not None else _expired_recently(item):
             step = next((s for s in task.steps if s.step_id == item.step_id), None)
-            what = f" ({step.description})" if step is not None else ""
-            await self._reply(task, None, [f"Nobody answered in time, so it was not done{what}"], settings, actions=[])
+            # `notice`, not `problems`: the model has no business deciding whose fault a timeout was.
+            await self._reply(task, None, [], settings, actions=[], notice=_expired_notice(task, step))
 
     async def _has_another_open_question(self, item: ConfirmationItem) -> bool:
         """Whether the task is also waiting on a different confirmation that can still be answered.
@@ -305,9 +421,18 @@ class ConfirmationFlow:
         settings: Settings,
         *,
         actions: list[str],
+        notice: str | None = None,
     ) -> None:
-        """Tell the user how it went, in the chat."""
-        if result is not None and result.status not in (AgentStatus.COMPLETED, AgentStatus.FAILED):
+        """Tell the user how it went, in the chat.
+
+        `notice` is the engine's own wording for something the user must not be able to misread, and it goes out
+        exactly as given. An expiry worded by the model came back as "you did not confirm" - the user refusing an
+        action they never refused, over a timer they never saw - and no prompt makes that impossible, so the model
+        is not asked. Only a result it can put into words truthfully is left to it.
+        """
+        if notice is not None:
+            text = notice
+        elif result is not None and result.status not in (AgentStatus.COMPLETED, AgentStatus.FAILED):
             text = self._runner.describe_stopped(result)  # a block or a cancel: the engine's own wording
         else:
             chat = await self._chat_context(task.conversation_id, settings)
@@ -315,12 +440,45 @@ class ConfirmationFlow:
         await self._say(task, text, actions)
 
     async def _say(self, task: Task, text: str, actions: list[str]) -> None:
-        """Put a message in the chat: on screen through the event bus, and in the saved conversation."""
+        """Put a message in the chat: on screen through the event bus, and in the saved conversation.
+
+        These replies are raised by a timer or by a click on a window, with no connection to whatever the user
+        is asking at the time, and the screen takes a RESPONSE_START as the beginning of the answer it is
+        showing. So one that arrives while a turn is streaming would put its words inside that turn's answer: an
+        expiry was announced in the middle of an unrelated question, under a request id of its own, and read as
+        the answer to it. A reply that finds the chat busy waits for it to be free, in the background (the sweep
+        that started it is not held up), and after `NOTICE_GRACE_SECONDS` is still saved but no longer shown.
+        """
         request_id = f"resume-{uuid.uuid4().hex[:8]}"
+        if self._is_busy(task.session_id):
+            self._schedule(self._say_when_the_chat_is_free(task, request_id, text, actions))
+            return
+        await self._put_it_in_the_chat(task, request_id, text, actions)
+
+    async def _say_when_the_chat_is_free(self, task: Task, request_id: str, text: str, actions: list[str]) -> None:
+        """Deliver a reply that had to wait its turn, once the turn it would have interrupted is over."""
+        waited = 0.0
+        while self._is_busy(task.session_id) and waited < NOTICE_GRACE_SECONDS:
+            await asyncio.sleep(NOTICE_POLL_SECONDS)
+            waited += NOTICE_POLL_SECONDS
+        if self._is_busy(task.session_id):
+            logger.info(
+                "A turn was still streaming %.0fs later, so the reply about task %s is saved but not shown.",
+                waited,
+                task.task_id,
+            )
+            await self._save(task, request_id, text, actions)
+            return
+        await self._put_it_in_the_chat(task, request_id, text, actions)
+
+    async def _put_it_in_the_chat(self, task: Task, request_id: str, text: str, actions: list[str]) -> None:
         await emit_execution_event({"type": "RESPONSE_START", "request_id": request_id})
         await emit_execution_event({"type": "TEXT_DELTA", "request_id": request_id, "content": text})
         await emit_execution_event({"type": "RESPONSE_COMPLETE", "request_id": request_id, "truncated": False})
+        await self._save(task, request_id, text, actions)
 
+    async def _save(self, task: Task, request_id: str, text: str, actions: list[str]) -> None:
+        """Record the reply in the conversation, whether or not it reached the screen."""
         if not task.conversation_id:
             return
         try:

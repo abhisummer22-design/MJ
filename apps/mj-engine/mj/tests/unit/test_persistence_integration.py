@@ -184,4 +184,12 @@ def test_server_restart_preserves_database_records(tmp_path) -> None:
         messages = hist_resp.json()["messages"]
         assert len(messages) == 2
         assert messages[0]["content"] == "Message 1"
-        assert messages[1]["content"] == "Response from run 1"
+        # What this test is for is that BOTH turns survive a restart, not what the model said. It
+        # used to assert the reply was the mocked "Response from run 1", but that mock never
+        # applied: the controller builds the reasoning engine with no provider, so the AI stage was
+        # skipped and the reply was the fallback's echo of the user's own words. The assertion was
+        # therefore passing on the very behaviour that fix removed - a degraded turn reporting
+        # success by repeating the request back. So assert the turn was persisted, and separately
+        # that it is not that echo.
+        assert messages[1]["content"]
+        assert messages[1]["content"] != "Response from run 1"

@@ -10,11 +10,19 @@ Schema but not every endpoint that speaks the OpenAI protocol accepts all of it 
 Only what is listed in `LLM_TOOL_NAMES` can be executed from a model's call, however the model spells
 it: a name that is not on the list is refused, which is what keeps a hallucinated or aliased tool from
 running. And a model never gets to set the arguments that exist for the backend's own use (the
-overwrite-authorised flag, dry-run, force): `prepare_llm_call` strips them.
+overwrite-authorised flag, dry-run, force, the browser's session id and timeout): `prepare_llm_call`
+strips them.
+
+A tool is left out of that list for being an alias, not for being hard to call. Clicking and scrolling are
+in it: the backend drives the browser with Playwright, so the model does not have to see a page to act on
+one, and a system prompt that advertises browser control a model has no tool for is a prompt that has to be
+wrong. The whole list is kept inside `LLM_CATALOGUE_BUDGET_CHARS`, over which the optional tools are
+dropped rather than the model's context.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from mj.tools.registry import ToolRegistry
@@ -39,8 +47,16 @@ LLM_TOOL_NAMES: tuple[str, ...] = (
     "browser.open",
     "browser.navigate",
     "browser.search",
+    "browser.click",
+    "browser.scroll",
 )
-"""One tool per capability. Everything else in the registry is an alias or needs a page to look at."""
+"""One tool per capability: everything else in the registry is an alias.
+
+`browser.click` and `browser.scroll` are here because the backend drives the browser with Playwright, so the
+model does not have to be able to see a page to act on one. Leaving them out was a promise the prompt could not
+keep: the capabilities block advertised "form interaction" as available, and a model told "scroll kro" replied
+that it could not scroll - truthfully, with the catalogue it had been given.
+"""
 
 _LLM_NAME_SEP = "__"
 """Function names may not contain '.', so `system.volume_control` goes out as `system__volume_control`."""
@@ -93,19 +109,57 @@ LLM_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Open a website in the browser from its URL. Use it for YouTube, Gmail, Google or any site the user "
         "asks to open, e.g. https://www.youtube.com."
     ),
+    "browser.click": (
+        "Click something on the page that is already open - a play button, a result, a link, a menu item - "
+        "using the user's own words for it. It is not for opening a site (browser__navigate) or for "
+        "searching (web__search)."
+    ),
+    "browser.scroll": (
+        "Scroll the page that is already open, down or up ('scroll kro'), to reach what is off screen. It "
+        "is not for another site (browser__navigate) or a web search (web__search)."
+    ),
+    # `web.search` and `browser.search` are asked for with the same words - "search for X" - and together
+    # they cost more prompt than the two browser tools above put together: 1,289 chars for two
+    # capabilities. What the model actually has to tell apart is one thing, whether the results come back
+    # as text in the chat or are typed into the browser window the user is looking at, and that is all
+    # these two say now.
+    #
+    # The two are kept separate rather than merged. Merging them into one tool with a flag was considered
+    # and rejected: it does not save more than this, and it asks a small model to set a boolean instead of
+    # choosing a name, which is the class of change that shows up as a wrong tool rather than a slow one.
+    # The distinction is also what the everyday commands depend on - "google par python tutorial search
+    # karo" wants a text answer, "arijit singh ka gaana youtube par chalao" does not.
+    "web.search": (
+        "Search the web and answer from the results, without opening a window. For anything current: news, "
+        "prices, versions, weather, scores."
+    ),
+    "browser.search": (
+        "Search inside the browser window the user is looking at (Google, YouTube, DuckDuckGo, Bing). Use "
+        "it when they want to see or keep the results."
+    ),
 }
 
 # Arguments left out of what the model is shown: aliases of another argument, backend-internal switches, and
 # rarely useful filters. Each one costs prompt tokens and is one more thing for a small model to get wrong.
+# `limit` is the same "how many results to print" knob already hidden on system.system_overview: the model is
+# never asked for a count, and showing it only invites a number the user never gave.
+#
+# Where the tool's own argument description is longer than the argument's name needs, it is replaced below
+# rather than left in: `file_operations.destination` still told the model the value was "omitted for
+# delete", which stopped being true the moment `delete` was taken out of that tool's enum, and a wrong
+# instruction costs more prompt than a missing one.
+LLM_ARG_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("system.file_operations", "destination"): "Destination path, new name, or folder.",
+}
 LLM_HIDDEN_ARGS: dict[str, frozenset[str]] = {
     "system.open_application": frozenset({"application_id", "application", "application_name"}),
     "system.open_system_location": frozenset({"path", "location"}),
     "system.search_files": frozenset(
-        {"path", "created_after", "created_before", "modified_after", "modified_before"}
+        {"path", "created_after", "created_before", "modified_after", "modified_before", "limit"}
     ),
     "system.file_operations": frozenset({"force", "overwrite_authorized", "dry_run", "metadata"}),
     "system.delete_file": frozenset({"dry_run"}),
-    "system.process_monitor": frozenset({"sort_by", "pid"}),
+    "system.process_monitor": frozenset({"sort_by", "pid", "limit"}),
     "system.system_overview": frozenset({"top_process_limit", "include_processes", "include_disk"}),
     "system.get_system_info": frozenset({"include_hardware"}),
     "system.window_control": frozenset(
@@ -124,15 +178,31 @@ LLM_HIDDEN_ARGS: dict[str, frozenset[str]] = {
         }
     ),
     "system.power_control": frozenset({"delay_seconds"}),
-    "web.search": frozenset({"safe_search", "domain_restriction", "language", "region"}),
+    # `max_results` goes with the rest: the user is never asked how many results to print, so a number
+    # the model chose itself is a number nobody asked for. The backend still reads it.
+    "web.search": frozenset({"safe_search", "domain_restriction", "language", "region", "max_results"}),
     "browser.open": frozenset({"session_id", "timeout_ms"}),
     "browser.navigate": frozenset({"session_id", "timeout_ms"}),
     "browser.search": frozenset({"session_id", "timeout_ms"}),
+    # `selector` and `pixels` go too, and not only to save room. The provider tries `selector` first and clicks
+    # whatever it matches, so a small model inventing "#play-button" can click the wrong element; `text` is
+    # resolved by button role, link role and visible text instead, which the user's own words satisfy. And a
+    # pixel count for "scroll kro" is a number the user never gave and the backend clamps to 50-5000 anyway.
+    "browser.click": frozenset({"selector", "session_id", "timeout_ms"}),
+    "browser.scroll": frozenset({"pixels", "session_id", "timeout_ms"}),
 }
 
-# Values the model may choose from, narrower than what the tool itself accepts.
+# Values the model may choose from, narrower than what the tool itself accepts. The tool's own
+# description is dropped in favour of these: it spelled out every value it accepts ("Volume action to
+# perform: 'get', 'set', ..."), which is the same list twice, once in prose and once here. The `enum` is
+# the one copy, and no `description` is added beside it - "One of: get, set, ..." is the third copy of the
+# same list, and on a 4k-context model 275 characters is a few turns of the user's own conversation.
 LLM_ENUM_LIMITS: dict[tuple[str, str], tuple[str, ...]] = {
     ("system.file_operations", "operation"): ("rename", "copy", "move"),
+    ("system.volume_control", "action"): ("get", "set", "increase", "decrease", "mute", "unmute"),
+    ("system.brightness_control", "action"): ("get", "set", "increase", "decrease"),
+    ("system.process_monitor", "action"): ("list", "top_cpu", "top_memory", "find", "count"),
+    ("system.search_files", "file_type"): ("file", "folder", "both"),
     ("system.window_control", "action"): (
         "list",
         "active",
@@ -144,7 +214,19 @@ LLM_ENUM_LIMITS: dict[tuple[str, str], tuple[str, ...]] = {
         "close",
         "snap",
     ),
+    ("browser.scroll", "direction"): ("down", "up"),
 }
+
+LLM_ENUM_KEEPS_DESCRIPTION: frozenset[tuple[str, str]] = frozenset(
+    {("system.power_control", "action"), ("system.radio_control", "action")}
+)
+"""The only enums whose description says something the values do not.
+
+Everything else that carries an `enum` has its description dropped. Most of those descriptions are the
+same list a second time in prose - "Snap position: 'left', 'right', 'top'..." beside an enum that already
+lists left, right, top - and a tool that says "cancel stops a shutdown that is counting down" is worth
+its characters, because taking the values out would leave nothing behind.
+"""
 
 # Arguments the model must supply even though the tool can fall back on a default: leaving them out
 # ("volume kam karo" with no action) would silently do the tool's default, which is rarely what was meant.
@@ -162,6 +244,23 @@ NEVER_FROM_A_MODEL: frozenset[str] = frozenset(
     {"overwrite_authorized", "force", "dry_run", "metadata", "session_id", "timeout_ms", "confirmation_id"}
 )
 """Arguments that are the backend's to set. A model that supplies one anyway has it stripped."""
+
+LLM_CATALOGUE_BUDGET_CHARS = 10_500
+"""The whole `tools` list, as JSON, has to fit beside the conversation in a 4k-context model.
+
+This is the number `test_the_whole_catalogue_stays_small_enough_for_a_4k_context_model` asserts, and
+`build_llm_tool_specs` enforces it: it is the guard, not the test, so a description that grows too long
+drops the optional tools instead of quietly eating the user's context.
+"""
+
+LLM_OPTIONAL_TOOL_NAMES: tuple[str, ...] = ("browser.click", "browser.scroll")
+"""What may be left out when the catalogue is over budget, most droppable first.
+
+Everything else in `LLM_TOOL_NAMES` is what text chat cannot do without, so it is never dropped. These two
+are extra ways to act on a page that is already open: without them the model answers "I cannot scroll that"
+where a user asked it to, and the cost of that is higher than the cost of a shortened description. They
+are ordered by how much the system misses without them, which is why dropping is from the front.
+"""
 
 _DELETE_WORDS = frozenset({"delete", "del", "remove", "erase", "rm"})
 
@@ -280,14 +379,22 @@ def _llm_parameters(name: str, args_schema: Any) -> dict[str, Any]:
 
     for hidden in LLM_HIDDEN_ARGS.get(name, ()):
         properties.pop(hidden, None)
+    for (tool_name, argument), text in LLM_ARG_DESCRIPTIONS.items():
+        if tool_name == name and argument in properties:
+            properties[argument] = {**properties[argument], "description": text}
     for (tool_name, argument), values in LLM_ENUM_LIMITS.items():
         if tool_name == name and argument in properties:
-            # The tool's own description lists every value it accepts, including the ones held back here.
-            properties[argument] = {
-                "type": "string",
-                "enum": list(values),
-                "description": f"One of: {', '.join(values)}",
-            }
+            # The enum, and nothing else: the values are the list, and a description that repeats them
+            # spends prompt on a second copy of what the model has already been handed.
+            properties[argument] = {"type": "string", "enum": list(values)}
+    for argument, argument_schema in list(properties.items()):
+        # Same rule for the enums that come from the tool's own schema rather than from the table above.
+        # A new dict rather than `pop`: Pydantic caches `model_json_schema()`, so the objects in here are
+        # the cache's own, and editing one in place strips that description off for the whole process.
+        if isinstance(argument_schema, dict) and "enum" in argument_schema and (
+            name, argument
+        ) not in LLM_ENUM_KEEPS_DESCRIPTION:
+            properties[argument] = {key: value for key, value in argument_schema.items() if key != "description"}
 
     required = [arg for arg in schema.get("required", []) if arg in properties]
     required += [arg for arg in LLM_REQUIRED_ARGS.get(name, ()) if arg in properties and arg not in required]
@@ -307,21 +414,46 @@ def _described(name: str, fallback: str) -> str:
     return text
 
 
-def build_llm_tool_specs(registry: ToolRegistry, names: tuple[str, ...] = LLM_TOOL_NAMES) -> list[dict[str, Any]]:
-    """The OpenAI-style `tools` list for the named tools, skipping any this build has not registered."""
-    specs: list[dict[str, Any]] = []
+def catalogue_chars(specs: list[dict[str, Any]]) -> int:
+    """How many characters of prompt the whole `tools` list costs, measured the way the budget is."""
+    return len(json.dumps(specs, separators=(",", ":")))
+
+
+def _tool_spec(registry: ToolRegistry, name: str) -> dict[str, Any] | None:
+    """One tool in the OpenAI function format, or None if this build has not registered it."""
+    tool = registry.get(name)
+    if tool is None:
+        return None
+    return {
+        "type": "function",
+        "function": {
+            "name": to_llm_name(name),
+            "description": _described(name, tool.description),
+            "parameters": _llm_parameters(name, tool.args_schema),
+        },
+    }
+
+
+def build_llm_tool_specs(
+    registry: ToolRegistry,
+    names: tuple[str, ...] = LLM_TOOL_NAMES,
+    *,
+    budget_chars: int | None = LLM_CATALOGUE_BUDGET_CHARS,
+) -> list[dict[str, Any]]:
+    """The OpenAI-style `tools` list for the named tools, skipping any this build has not registered.
+
+    While the whole list is longer than `budget_chars`, the optional tools in `LLM_OPTIONAL_TOOL_NAMES` are
+    dropped one at a time, in that order, and what is left is what the model is offered. The core list is
+    never dropped, so an over-long description in it has to be shortened by a person rather than taken out
+    of the prompt at random. Pass `budget_chars=None` to build the list unbounded.
+    """
+    specs: dict[str, dict[str, Any]] = {}
     for name in names:
-        tool = registry.get(name)
-        if tool is None:
-            continue
-        specs.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": to_llm_name(name),
-                    "description": _described(name, tool.description),
-                    "parameters": _llm_parameters(name, tool.args_schema),
-                },
-            }
-        )
-    return specs
+        spec = _tool_spec(registry, name)
+        if spec is not None:
+            specs[name] = spec
+
+    droppable = [name for name in LLM_OPTIONAL_TOOL_NAMES if name in specs]
+    while droppable and budget_chars is not None and catalogue_chars(list(specs.values())) > budget_chars:
+        del specs[droppable.pop(0)]
+    return list(specs.values())

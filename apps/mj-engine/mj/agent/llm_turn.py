@@ -60,6 +60,7 @@ from mj.core.config import Settings
 from mj.core.errors import AIException, AIRequestException
 from mj.domain.task import Task
 from mj.execution.models import ExecutionContext
+from mj.nlp.request_guard import is_meaningful_request
 from mj.preferences.models import UserPreferences
 from mj.tools.registry import ToolRegistry
 
@@ -84,7 +85,8 @@ release, news, prices, scores, weather, "who is the current ..." - and any fact 
 web__search first, then answer in one or two sentences from what it found and say which site it came from. \
 Never answer these from memory.
 - Use the user's own words for names and values (app, file, folder, numbers). Do not invent paths or values. \
-If a needed detail is missing or unclear, ask one short question instead of calling.
+Ask one short question only for a detail the user must supply and you cannot guess; act on the rest, never \
+ask whether to go ahead, and never ask again for one you already asked for.
 - Call one function per action. Call several in one turn only when the user asked for several separate things.
 - Greetings, opinions, explanations and settled general knowledge (things that do not change) need no \
 function: just answer.
@@ -95,6 +97,8 @@ approximate it.
 the PC use system__power_control ("pc band karo" = shut down).
 - Websites (YouTube, Gmail, Google and so on) are opened with browser__navigate and a full https URL, never \
 with system__open_application, which is for desktop programs.
+- On a webpage that is already open, browser__click and browser__scroll act on it. Everything else still \
+goes through the tool that opens or finds it.
 - Deleting files always goes through system__delete_file, which asks the user to confirm first.
 - Hinglish verbs: kholo, chalu karo, chalao = open or start; band karo, bandh kar do = CLOSE or turn off (the \
 opposite of open); badhao = increase; kam karo, ghatao = decrease; dhundo, khojo = search; banao = create.
@@ -108,15 +112,26 @@ TURN_REMINDER = (
     "give a value, unless a function you called in this turn produced it. "
     "Do not ask 'are you sure?' or whether to proceed, in any language: call the function, and the app itself "
     "asks the user if that is needed. If an earlier reply asked such a question, that was a mistake: do not "
-    "repeat it.]"
+    "repeat it. "
+    "This message continues the conversation above: 'play kro' or 'scroll kro' about a page that is open is "
+    "browser__click or browser__scroll on it, not opening or searching again. "
+    "A detail you already asked for is not a reason to ask again: name what is missing and stop.]"
 )
 """Added to the message being answered, where a small model pays the most attention to it.
 
-The last two sentences are measured, not decoration. With the confirming tools (shutdown, Wi-Fi off, delete) the
-model sometimes answered "kya aap waaqai band karna chahte hain?" instead of calling, and that text-only reply,
-left in the history, made it do the same for the next risky command: 30 of 36 after one such reply. Without the
-sentences, 2-6 of 36 slipped even before any; with them, 0 of 108 (see HANDOVER 4.5). Naming "are you sure?" and
-calling an earlier question a mistake both mattered: a shorter "never ask" alone left 18 of 36 after a slip.
+The sentences about "are you sure?" are measured, not decoration. With the confirming tools (shutdown, Wi-Fi
+off, delete) the model sometimes answered "kya aap waaqai band karna chahte hain?" instead of calling, and
+that text-only reply, left in the history, made it do the same for the next risky command: 30 of 36 after one
+such reply. Without the sentences, 2-6 of 36 slipped even before any; with them, 0 of 108 (see HANDOVER 4.5).
+Naming "are you sure?" and calling an earlier question a mistake both mattered: a shorter "never ask" alone
+left 18 of 36 after a slip. So this is added to, never swapped for a shorter version of itself.
+
+The two later paragraphs close the other half of the same rule. Those sentences used to be contradicted by
+`TOOL_USE_GUIDANCE`, which told the model to ask a question whenever a detail was "missing or unclear", and
+asked-instead-of-acting is what it settled on: it repeated one clarification ("please poora sentence likhein")
+four times in a session, having no way to know it had already asked. A follow-up was also read as a fresh
+request, so a song asked to be played on an already-open YouTube was searched for again. Both sentences are
+appended, so the measured wording and the multi-turn structure the model was tuned on are left as they were.
 """
 
 MAX_RECENT_ACTIONS = 5
@@ -453,6 +468,17 @@ class LLMTurnRunner:
         `settings` is the live instance the caller is serving (the app's, which the Settings screen edits);
         without it the process-wide one is used.
         """
+        # Input that is not a request never reaches the catalogue. "df" is two characters of a
+        # mistyped key, and a model handed a tool list will find something in it to call for almost
+        # any input at all - the live session ended with "df" launching Notepad, after MJ had
+        # already told the user twice that the same kind of input was meaningless. Declining here,
+        # before the provider is even built, is also the cheaper answer: the model is never asked.
+        # The caller falls through to the keyword path, which applies the same test and replies in
+        # one line (`AgentController._execute_pipeline`).
+        if not is_meaningful_request(user_input):
+            logger.info("Input is not a request; no model turn opened for %r.", user_input)
+            return None
+
         settings = settings or self._settings_factory()
         if not self.is_enabled(settings) or not self.tool_specs():
             return None

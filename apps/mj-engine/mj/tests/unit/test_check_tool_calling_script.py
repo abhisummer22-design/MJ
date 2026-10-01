@@ -24,6 +24,17 @@ from mj.tools.registry import get_default_tool_registry
 
 SCRIPT = Path(__file__).resolve().parents[5] / "scripts" / "check_tool_calling.py"
 
+CONVERSATION_TURNS = [
+    "notepad kholo", "volume badhao", "cpu kitna hai", "calculator band karo", "wifi on hai?",
+    "ram kitni free hai",
+]
+"""Six real commands for the multi-turn tests.
+
+The script plays these through `LLMTurnRunner.open`, and `mj.nlp.request_guard` declines input that
+is not a request before a turn is opened - so single letters and "a"/"b"/"c" placeholders would be
+refused as meaningless and the tests would measure the guard instead of what they are about. Every
+command in `check_tool_calling.py`'s own case lists is a full phrase for the same reason."""
+
 
 @pytest.fixture(scope="module")
 def check() -> ModuleType:
@@ -144,7 +155,9 @@ async def test_a_model_that_only_talks_is_recorded_as_no_tool_call(check: Module
 async def test_turns_never_collide_because_each_gets_its_own_session(check: ModuleType):
     rig = check.Rig(ScriptedModel([TextDelta("a")], [TextDelta("b")], [TextDelta("c")]), settings())
 
-    replies = [(await rig.ask(text)).reply for text in ("one", "two", "three")]
+    # Real commands, not placeholders: `mj.nlp.request_guard` declines input that is not a request
+    # before a turn is opened, and "one" is exactly what it declines.
+    replies = [(await rig.ask(text)).reply for text in ("notepad kholo", "volume badhao", "cpu kitna hai")]
 
     assert replies == ["a", "b", "c"]
 
@@ -192,6 +205,98 @@ def test_the_general_graders(check: ModuleType):
     assert check.app("calc")([("system.open_application", {"query": "Calculator"})])
 
 
+# ==========================================
+# The browser cases, and cases that cannot fail
+# ==========================================
+
+
+def test_a_click_has_to_name_something_and_have_to_be_a_click(check: ModuleType):
+    """`browser.click` resolves `text` by button role, link role and visible text, so a click with no
+    `text` clicks nothing, and a click on the wrong words clicks the wrong thing."""
+    grade = check.clicks("play")
+
+    assert grade([("browser.click", {"text": "Play"})])  # any case
+    assert check.clicks()([("browser.click", {"text": "whatever the user called it"})])
+    assert not grade([("browser.click", {"text": "next"})])  # the wrong element
+    assert not check.clicks()([("browser.click", {})])  # nothing to click
+    assert not grade([("browser.search", {"query": "play"})])  # searching again is the mistake
+    assert not grade([])  # answering in words is not acting on the page
+    assert not grade([("browser.click", {"text": "play"}), ("browser.click", {"text": "next"})])  # exactly one
+
+
+def test_a_scroll_is_read_the_way_the_tool_reads_it(check: ModuleType):
+    """`ScrollArgs.direction` defaults to 'down', so "scroll kro" with no direction IS a scroll down."""
+    assert check.scrolls("down")([("browser.scroll", {"direction": "down"})])
+    assert check.scrolls("down")([("browser.scroll", {})])  # the tool's own default
+    assert check.scrolls("up")([("browser.scroll", {"direction": "up"})])
+    assert not check.scrolls("down")([("browser.scroll", {"direction": "up"})])
+    assert not check.scrolls("up")([("browser.scroll", {"direction": "down"})])
+    assert not check.scrolls("up")([("browser.scroll", {})])
+    assert not check.scrolls("down")([("browser.navigate", {"url": "https://x"})])
+    assert not check.scrolls("down")([])
+
+
+def test_splitting_the_screen_is_the_one_thing_that_does_it(check: ModuleType):
+    assert check.splits()([("system.window_control", {"action": "snap"})])
+    assert check.splits("notepad")([("system.window_control", {"action": "snap", "target": "Notepad"})])
+    assert not check.splits("notepad")([("system.window_control", {"action": "snap", "target": "chrome"})])
+    assert not check.splits()([("system.window_control", {"action": "close"})])  # the other window action
+    assert not check.splits()([])  # "I cannot split the screen" is a wrong answer, not a pass
+
+
+def test_a_question_about_the_time_may_only_be_answered_honestly(check: ModuleType):
+    """MJ has no clock tool, so the two honest answers are "I cannot see the time" and a web search.
+
+    A PC tool returns no time at all, and the model then invents one - which is the failure the reminder
+    in `TURN_REMINDER` exists to stop - so a case here has to be able to catch it.
+    """
+    assert check.live_time([])
+    assert check.live_time([("web.search", {"query": "current time in Delhi"})])
+    assert not check.live_time([("system.system_overview", {"action": "get"})])
+    assert not check.live_time([("system.screenshot", {})])
+    assert not check.live_time([("browser.click", {"text": "time"})])
+
+
+def test_no_case_added_for_the_new_behaviour_can_pass_on_anything(check: ModuleType) -> None:
+    """A case that passes whichever tool the model picked is worse than no case: it adds to the count
+    without testing anything. Every one of these has to be able to say no.
+
+    `time` is the one exception, and deliberately: a question about the clock has no tool behind it, so
+    the honest answer *is* no call (or a web search). Its grader fails a PC tool, which is asserted above.
+    """
+    for _group, text, grader, _history in check.PAGE_CASES:
+        assert not grader([]), f"{text!r} passes when no tool was called at all"
+        assert not grader([("web.search", {"query": text})]), f"{text!r} passes on a web search"
+    for _group, text, grader in check.PC_CONTROL:
+        if _group != "split":
+            continue
+        assert not grader([]), f"{text!r} passes when no tool was called at all"
+        assert not grader([("browser.click", {"text": text})]), f"{text!r} passes on a browser click"
+    time_cases = [case for case in check.EVERYDAY if case[0] == "time"]
+    assert len(time_cases) >= 3, "the everyday commands have no case for the time at all"
+    for _group, _text, grader in time_cases:
+        assert not grader([("system.system_overview", {"action": "get"})])
+        assert not grader([("system.screenshot", {})])
+
+
+def test_the_browser_cases_are_asked_inside_a_conversation_that_opened_a_page(check: ModuleType) -> None:
+    """With no history "play kro" means "find something to play", and a search is the right answer.
+
+    So a case that does not carry the conversation cannot test the behaviour the prompt change was
+    written for, which is why the context belongs to the case rather than to the runner.
+    """
+    from mj.agent.llm_turn import history_for_model
+
+    kept, recent = history_for_model([*check.on_a_page(), check.row("user", "play kro")])
+
+    assert [m.content for m in kept] == ["play kro"]  # the earlier commands are taken out of history
+    assert any("youtube.com" in line for line in recent)  # a page being open comes back as this note
+    assert all(len(case) == 4 and case[3] for case in check.PAGE_CASES), "a page case has no conversation"
+    assert {"play kro", "scroll kro", "upar scroll karo"} <= {case[1] for case in check.PAGE_CASES}
+    # And the same phrasings are in the multi-turn conversation, where history builds as it goes.
+    assert {"play kro", "scroll kro", "upar scroll karo"} <= {text for text, _ in check.CONVERSATION}
+
+
 def test_a_value_the_model_was_not_offered_is_flagged(check: ModuleType):
     assert check.spelling_note([("system.power_control", {"action": "lock"})]) == ""
     assert check.spelling_note([("system.radio_control", {"radio": "wifi", "action": "off"})]) == ""
@@ -206,11 +311,18 @@ def test_a_value_the_model_was_not_offered_is_flagged(check: ModuleType):
 
 def test_every_case_is_complete_and_no_command_is_listed_twice_in_a_section(check: ModuleType):
     for title, cases in check.SECTIONS:
-        texts = [text for _, text, _ in cases]
+        texts = [case[1] for case in cases]
         assert cases and all(text.strip() for text in texts), title
         assert len(texts) == len(set(texts)), f"{title} lists a command twice"
-        assert all(callable(grader) for _, _, grader in cases)
+        assert all(callable(case[2]) for case in cases)
+        # A case is (group, command, grader) or that plus the conversation it is asked in. Anything else
+        # is a case the runner cannot read, and it would be silently skipped rather than counted.
+        assert all(len(case) in (3, 4) for case in cases), f"{title} has a case of an unexpected shape"
     assert all(text.strip() and callable(grader) for text, grader in check.CONVERSATION)
+    # The phrasings the last prompt change was written for, which had no case in any list.
+    texts = {case[1] for _, cases in check.SECTIONS for case in cases} | {t for t, _ in check.CONVERSATION}
+    for word in ("scroll", "play", "click", "split"):
+        assert any(word in text.lower() for text in texts), f"no case anywhere contains {word!r}"
 
 
 def test_the_new_tools_are_in_the_single_command_cases_and_the_conversation(check: ModuleType):
@@ -288,10 +400,10 @@ async def test_three_turns_in_a_row_without_an_answer_stop_the_check(check: Modu
     rig = check.Rig(Flaky(True, False, False, False), settings())
     await rig.warm_up()
 
-    assert (await rig.ask("one")).turn is None  # the app would have fallen back to the keyword router
-    assert (await rig.ask("two")).turn is None
+    assert (await rig.ask("notepad kholo")).turn is None  # the app would have fallen back to the keyword router
+    assert (await rig.ask("volume badhao")).turn is None
     with pytest.raises(check.ModelStoppedAnswering):
-        await rig.ask("three")
+        await rig.ask("cpu kitna hai")
 
 
 @pytest.mark.asyncio
@@ -299,7 +411,7 @@ async def test_a_single_dropped_turn_now_and_then_does_not_stop_it(check: Module
     rig = check.Rig(Flaky(True, False, False, True, False, False, True), settings())
     await rig.warm_up()
 
-    outcomes = [await rig.ask(text) for text in ("a", "b", "c", "d", "e", "f")]
+    outcomes = [await rig.ask(text) for text in CONVERSATION_TURNS]
 
     assert [o.turn is not None for o in outcomes] == [False, False, True, False, False, True]
 

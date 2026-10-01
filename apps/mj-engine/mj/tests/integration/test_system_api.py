@@ -1,5 +1,7 @@
 """Integration tests for System Tool Foundation API endpoint (GET /system/status)."""
 
+from collections.abc import Generator
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,11 +10,18 @@ from mj.tools.system.models import SystemStatusState
 
 
 @pytest.fixture
-def client() -> TestClient:
-    """Provide a TestClient instance for API integration testing."""
+def client() -> Generator[TestClient, None, None]:
+    """Provide a TestClient instance for API integration testing.
+
+    Entered as a context manager, so the app's startup runs and the database schema the file-operations route
+    writes to exists. That route now raises a confirmation for a destructive call, and a confirmation with no
+    task behind it can be approved and then never do anything, so the task row matters as much as the
+    confirmation row.
+    """
     app = create_app()
     token = app.state.token_manager.token
-    return TestClient(app, headers={"X-MJ-Token": token})
+    with TestClient(app, headers={"X-MJ-Token": token}) as entered:
+        yield entered
 
 
 def test_get_system_status_endpoint(client: TestClient):
@@ -246,5 +255,64 @@ def test_post_system_files_operations_invalid_input(client: TestClient):
         },
     )
     assert response.status_code in {400, 422}
+
+
+def test_post_system_files_operations_holds_a_delete_for_confirmation(client: TestClient, tmp_path):
+    """A delete over HTTP is held as a question, not performed.
+
+    This route used to call the file service directly, so `{"operation": "delete"}` removed the file with
+    no policy evaluation and nothing to approve - the exact request the assistant stops and asks about went
+    through untouched when it arrived by HTTP instead. It now answers 202 with a confirmation to approve, and
+    the file is still there until somebody does.
+    """
+    src = tmp_path / "must_survive.txt"
+    src.write_text("still here", encoding="utf-8")
+
+    response = client.post(
+        "/system/files/operations",
+        json={"operation": "delete", "source": str(src)},
+    )
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "AWAITING_CONFIRMATION"
+    assert body["operation"] == "delete"
+    assert body["confirmation_id"]
+    assert src.exists(), "the file was deleted over HTTP before anyone approved it"
+
+
+@pytest.mark.parametrize("spelling", ["delete", "del", "remove", "rm", "erase", "hatao", "mitao", "khatam"])
+def test_no_destructive_spelling_gets_through_this_route(client: TestClient, tmp_path, spelling: str):
+    """The alias map normalises these to delete, so each one must raise a question and change nothing.
+
+    The property under test is not the status code but the absence of the effect: no spelling of a
+    destructive operation may put a file on disk's way out without a confirmation somebody approved.
+    """
+    src = tmp_path / f"alias_{spelling}.txt"
+    src.write_text("still here", encoding="utf-8")
+
+    response = client.post(
+        "/system/files/operations",
+        json={"operation": spelling, "source": str(src)},
+    )
+
+    assert response.status_code == 202, f"'{spelling}' was neither held nor refused"
+    assert response.json()["confirmation_id"], f"'{spelling}' was allowed through with nothing to approve"
+    assert src.exists(), f"'{spelling}' deleted the file"
+
+
+def test_a_delete_dry_run_is_still_allowed(client: TestClient, tmp_path):
+    """A dry run never touches disk, so checking what a delete would do must stay open."""
+    src = tmp_path / "dry_run_delete.txt"
+    src.write_text("still here", encoding="utf-8")
+
+    response = client.post(
+        "/system/files/operations",
+        json={"operation": "delete", "source": str(src), "dry_run": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "DRY_RUN"
+    assert src.exists()
 
 

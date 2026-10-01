@@ -15,6 +15,42 @@ class FileOperationType(str, Enum):
     DELETE = "delete"
 
 
+OPERATION_ALIASES: dict[str, FileOperationType] = {
+    "rename": FileOperationType.RENAME,
+    "ren": FileOperationType.RENAME,
+    "name": FileOperationType.RENAME,
+    "naam badlo": FileOperationType.RENAME,
+    "badlo": FileOperationType.RENAME,
+    "copy": FileOperationType.COPY,
+    "cp": FileOperationType.COPY,
+    "duplicate": FileOperationType.COPY,
+    "move": FileOperationType.MOVE,
+    "mv": FileOperationType.MOVE,
+    "shift": FileOperationType.MOVE,
+    "transfer": FileOperationType.MOVE,
+    "delete": FileOperationType.DELETE,
+    "del": FileOperationType.DELETE,
+    "remove": FileOperationType.DELETE,
+    "rm": FileOperationType.DELETE,
+    "erase": FileOperationType.DELETE,
+    "hatao": FileOperationType.DELETE,
+    "mitao": FileOperationType.DELETE,
+    "khatam": FileOperationType.DELETE,
+}
+"""Every spelling `operation` accepts, mapped to what it actually does.
+
+This map is the authority, not a convenience: `operation` is a required enum, so the only ways to
+reach DELETE are the keys below that map to it. Anything the security layer needs to know about
+destructive operations must be derived from here rather than restated, or the two drift and a
+destructive spelling stops being recognised as dangerous.
+"""
+
+DELETE_OPERATION_SPELLINGS: frozenset[str] = frozenset(
+    alias for alias, operation in OPERATION_ALIASES.items() if operation is FileOperationType.DELETE
+)
+"""The subset of `OPERATION_ALIASES` that destroys the source. Derived, never written by hand."""
+
+
 class FileOperationStatus(str, Enum):
     """Status of a controlled file operation execution."""
 
@@ -69,29 +105,7 @@ class FileOperationArgs(BaseModel):
         op_val = data.get("operation") or data.get("action") or data.get("op")
         if isinstance(op_val, str):
             clean_op = op_val.strip().lower()
-            alias_map = {
-                "rename": FileOperationType.RENAME,
-                "ren": FileOperationType.RENAME,
-                "name": FileOperationType.RENAME,
-                "naam badlo": FileOperationType.RENAME,
-                "badlo": FileOperationType.RENAME,
-                "copy": FileOperationType.COPY,
-                "cp": FileOperationType.COPY,
-                "duplicate": FileOperationType.COPY,
-                "move": FileOperationType.MOVE,
-                "mv": FileOperationType.MOVE,
-                "shift": FileOperationType.MOVE,
-                "transfer": FileOperationType.MOVE,
-                "delete": FileOperationType.DELETE,
-                "del": FileOperationType.DELETE,
-                "remove": FileOperationType.DELETE,
-                "rm": FileOperationType.DELETE,
-                "erase": FileOperationType.DELETE,
-                "hatao": FileOperationType.DELETE,
-                "mitao": FileOperationType.DELETE,
-                "khatam": FileOperationType.DELETE,
-            }
-            data["operation"] = alias_map.get(clean_op, clean_op)
+            data["operation"] = OPERATION_ALIASES.get(clean_op, clean_op)
 
 
         # 2. Normalize source aliases

@@ -16,6 +16,7 @@ database, the same way test_confirmation_flow.py does.
 
 import asyncio
 import contextlib
+import re
 import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 
+from mj.agent.models import AgentResult
+from mj.agent.policy import AgentPolicyConfig
 from mj.agent.task_store import cancel_task, load_task
 from mj.confirmation import ConfirmationCreateRequest, ConfirmationService
 from mj.confirmation.events import register_confirmation_listener, unregister_confirmation_listener
@@ -34,12 +37,14 @@ from mj.confirmation.models import ConfirmationItem
 from mj.confirmation.policy import ConfirmationExpiredError, InvalidConfirmationStateError
 from mj.confirmation.sweeper import run_confirmation_sweeper, sweep_once
 from mj.core.config import Settings
-from mj.domain.enums import ConfirmationStatus, TaskStatus
+from mj.domain.enums import ConfirmationStatus, TaskStatus, TaskStepStatus
 from mj.main import create_app
 from mj.persistence.database import DatabaseManager, get_db_session
 from mj.persistence.models.confirmation import ConfirmationRecord
 from mj.persistence.repositories.confirmation_repository import ConfirmationRepository
-from mj.tests.unit.test_confirmation_flow import Rig, database, delete_step  # noqa: F401 - registers the `db` fixture
+from mj.tests.unit.test_confirmation_flow import SESSION, Rig, database, delete_step, open_step  # noqa: F401 - registers `db`
+from mj.tests.unit.test_llm_turn import FakeProvider
+from mj.tests.unit.test_llm_turn import text as model_says
 
 # ==========================================
 # Helpers
@@ -514,6 +519,235 @@ async def test_answering_a_confirmation_that_already_expired_is_a_clear_error_no
         assert len([e for e in rig.events if e["type"] == "RESPONSE_START"]) == replies_before
         assert rig.delete.executed == []
         assert await task_status(task.task_id) == TaskStatus.CANCELLED.value
+
+
+# ==========================================
+# What the expiry says, and when it is allowed to say it
+# ==========================================
+
+REFUSED_BY_THE_USER = re.compile(
+    r"you (?:did ?n[o']t|did ?n[o']t ever|never|chose not to|decided not to|had not)\s+"
+    r"(?:confirm|approve|accept|answer|respond|agree|do|want)"
+    r"|you (?:declined|refused|rejected|cancelled|canceled|denied|ignored|said no|turned (?:it |this )?down)"
+    r"|aapne (?:confirm|approve|accept|deny|denied|decline|declined|refuse|refused|reject|rejected|ignore|ignored|skip)"
+    r"|aapne (?:nahi|nahin|na) (?:kiya|kari|karna|kare)"
+    r"|aapki taraf se",
+    re.IGNORECASE,
+)
+"""The words that make a timeout the user's decision. The report this file came from used one of them:
+"kyunki aapne confirm nahi kiya" - a refusal the user never gave, over a timer they had never seen."""
+
+BLAMED_SENTENCE = "Restart ka request aapke PC par run nahi hua kyunki aapne confirm nahi kiya."
+"""The reply that was actually shown, verbatim, for a confirmation that had only run out of time."""
+
+
+def model_settings() -> Settings:
+    """Settings with the model path switched on, so a reply could be worded by one."""
+    return Settings(
+        _env_file=None,
+        APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
+        AI_BASE_URL="http://ai.test/v1",
+        AI_MODEL="fake-model",
+        AGENT_LLM_ROUTING="on",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_expiry_is_never_worded_as_something_the_user_refused(db: DatabaseManager):
+    """A model that would produce the blaming sentence is never asked, so it cannot produce it.
+
+    The expiry used to go out as `problems`, which the model was asked to put into words under a turn that
+    still ended in the user's own request for the action. It duly answered that request, inventing a refusal
+    to explain why nothing had happened.
+    """
+    provider = FakeProvider(model_says(BLAMED_SENTENCE))
+    async with Rig(db) as rig:
+        rig.controller.llm_turns._provider_factory = lambda _settings: provider
+        _, waiting = await rig.ask([delete_step()], text="mera pc restart kro")
+        expired = await expire(db, await rig.pending(waiting))
+        rig.events.clear()
+
+        await rig.controller.settle_confirmation(expired, model_settings())
+
+        said = rig.said()
+        assert BLAMED_SENTENCE not in said, said
+        assert not REFUSED_BY_THE_USER.search(said), said
+        # What it says instead: the question ran out, and the user is told they can ask again.
+        assert "Nobody answered in time" in said
+        assert "ran out before anyone answered it" in said
+        assert "nothing was declined or refused" in said
+        assert "Ask me again" in said
+        # And the reason it cannot: there is no model in this path to do the blaming.
+        assert provider.requests == [], "the model was asked to word a timeout, so it can be asked to blame the user"
+
+
+@pytest.mark.asyncio
+async def test_an_expiry_names_the_request_it_is_about(db: DatabaseManager):
+    """It is a message about one past request, arriving whenever the sweep reached it, so it says which."""
+    async with Rig(db) as rig:
+        _, waiting = await rig.ask([delete_step()], text="mera pc restart kro")
+        expired = await expire(db, await rig.pending(waiting))
+        rig.events.clear()
+
+        await rig.controller.settle_confirmation(expired)
+
+        said = rig.said()
+        assert "Background update about an earlier request" in said
+        assert "mera pc restart kro" in said  # the user's own words, so a moved-on reader can place it
+        assert "delete file" in said  # and which action of theirs it means
+
+
+@pytest.mark.asyncio
+async def test_a_voice_request_is_not_quoted_with_the_marker_that_marked_it(db: DatabaseManager):
+    async with Rig(db) as rig:
+        _, waiting = await rig.ask([delete_step()], text="[voice] restart the pc")
+        expired = await expire(db, await rig.pending(waiting))
+        rig.events.clear()
+
+        await rig.controller.settle_confirmation(expired)
+
+        assert "Background update about an earlier request (restart the pc)." in rig.said()
+
+
+@pytest.mark.asyncio
+async def test_an_expiry_waits_for_a_turn_that_is_already_streaming(db: DatabaseManager):
+    """It used to push its own RESPONSE_START, which the UI takes as the start of the answer being written:
+    the notice landed in the middle of an unrelated question and read as the answer to it."""
+    async with Rig(db) as rig:
+        _, waiting = await rig.ask([delete_step()], text="mera pc restart kro")
+        expired = await expire(db, await rig.pending(waiting))
+        rig.events.clear()
+        rig.controller._active_sessions.add(SESSION)  # a chat turn holds the session
+
+        assert await rig.controller.settle_confirmation(expired) is None  # the sweep is not held up by it
+
+        assert rig.types() == ["AGENT_CANCELLED"]  # the card is cleared, the words wait
+        assert [m for m in await rig.messages() if m.role == "assistant"] == []
+
+        rig.controller._active_sessions.discard(SESSION)  # the turn finishes
+        await wait_for_the_jobs(rig)
+
+        types = rig.types()
+        assert types.index("RESPONSE_START") < types.index("TEXT_DELTA") < types.index("RESPONSE_COMPLETE")
+        assert "Nobody answered in time" in rig.said()
+        saved = [m for m in await rig.messages() if m.role == "assistant"]
+        assert len(saved) == 1 and "Nothing" not in saved[0].content
+
+
+@pytest.mark.asyncio
+async def test_a_notice_is_still_saved_when_the_turn_it_waited_for_never_ends(
+    db: DatabaseManager, monkeypatch: pytest.MonkeyPatch
+):
+    """A wedged turn must not swallow the message: it goes to the conversation and stays off the live stream."""
+    monkeypatch.setattr("mj.agent.confirmation_flow.NOTICE_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr("mj.agent.confirmation_flow.NOTICE_POLL_SECONDS", 0.01)
+    async with Rig(db) as rig:
+        _, waiting = await rig.ask([delete_step()], text="mera pc restart kro")
+        expired = await expire(db, await rig.pending(waiting))
+        rig.events.clear()
+        rig.controller._active_sessions.add(SESSION)
+
+        await rig.controller.settle_confirmation(expired)
+        await wait_for_the_jobs(rig)
+
+        assert "TEXT_DELTA" not in rig.types()
+        saved = [m for m in await rig.messages() if m.role == "assistant"]
+        assert len(saved) == 1 and "Nobody answered in time" in saved[0].content
+
+
+# ==========================================
+# What a timeout says
+# ==========================================
+
+BLAMED_TIMEOUT_SENTENCE = (
+    "Delete nahi hua kyunki aapne bahut der laga di confirm karne mein, time khatam ho gaya."
+)
+"""The kind of sentence a model writes for a timeout: the report's NOT RUN steps against a request that is
+still live, answered as though the user were the reason nothing happened. A limit MJ set for itself is not
+the user's doing, so this must not be reachable at all."""
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_is_never_worded_as_something_the_user_did(db: DatabaseManager):
+    """A model that would blame the user for the timeout is never asked, so it cannot.
+
+    The timeout is the engine's own limit: an approved run took longer than `AGENT_RUN_TIMEOUT_SECONDS`. The
+    text went out as `problems`, which the model was asked to word under a turn that still ended in the user's
+    request, so it invented a reason for the silence - and put it on the user.
+    """
+    provider = FakeProvider(model_says(BLAMED_TIMEOUT_SENTENCE))
+    async with Rig(db) as rig:
+        rig.controller.llm_turns._provider_factory = lambda _settings: provider
+        _, waiting = await rig.ask([delete_step()], text="mera report delete kro")
+        approved = await rig.approve(await rig.pending(waiting))
+        rig.controller.confirmations._config = AgentPolicyConfig.model_construct(AGENT_RUN_TIMEOUT_SECONDS=0.2)
+        rig.controller.loop.run_task = _never_finishes  # type: ignore[method-assign]
+        rig.events.clear()
+
+        result = await rig.controller.settle_confirmation(approved, model_settings())
+
+        said = rig.said()
+        assert result is not None and result.error == "AGENT_TIMEOUT"
+        assert BLAMED_TIMEOUT_SENTENCE not in said, said
+        assert not REFUSED_BY_THE_USER.search(said), said
+        assert "to do with you" in said, said
+        # What it says instead: the limit was MJ's own, and nothing was declined.
+        assert "MJ's own limit" in said
+        assert "Nothing was done" in said
+        assert "nothing was declined or refused" in said
+        # And the reason it cannot: there is no model in this path to do the blaming.
+        assert provider.requests == [], "the model was asked to word a timeout, so it can be asked to blame the user"
+
+
+async def _never_finishes(*args: Any, **kwargs: Any) -> AgentResult:
+    """A run that outlasts any limit, as a wedged tool or a hung PC would."""
+    await asyncio.sleep(30)
+    raise AssertionError("should have timed out")
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_says_how_far_the_run_got(db: DatabaseManager):
+    """What was done before the limit is a fact the engine has; a timeout is not a reason to hide it."""
+    async with Rig(db) as rig:
+        task, waiting = await rig.ask([open_step(), delete_step()], text="notepad kholo aur report delete kro")
+        assert len(rig.open.executed) == 1 and rig.delete.executed == []
+        approved = await rig.approve(await rig.pending(waiting))
+
+        async def runs_the_first_step_then_wedges(task: Any, state: Any, context: Any, approvals: Any) -> AgentResult:
+            task.steps[0].status = TaskStepStatus.COMPLETED
+            await asyncio.sleep(30)
+            raise AssertionError("should have timed out")
+
+        rig.controller.confirmations._config = AgentPolicyConfig.model_construct(AGENT_RUN_TIMEOUT_SECONDS=0.2)
+        rig.controller.loop.run_task = runs_the_first_step_then_wedges  # type: ignore[method-assign]
+        rig.events.clear()
+
+        await rig.controller.settle_confirmation(approved, model_settings())
+
+        said = rig.said()
+        assert "It got as far as" in said, said
+        assert "open application (query=notepad)" in said, said
+        assert "the rest did not finish" in said, said
+        # The step that had not run still had not run.
+        assert rig.delete.executed == []
+        assert await task_status(task.task_id) == TaskStatus.AWAITING_CONFIRMATION.value
+
+
+@pytest.mark.asyncio
+async def test_a_decline_is_still_worded_by_the_model_when_one_is_reachable(db: DatabaseManager):
+    """A decline really is the user's decision, so the model may still put it in their language."""
+    provider = FakeProvider(model_says("Theek hai, delete nahi kiya."))
+    async with Rig(db) as rig:
+        rig.controller.llm_turns._provider_factory = lambda _settings: provider
+        _, waiting = await rig.ask([delete_step()])
+        declined = await rig.reject(await rig.pending(waiting))
+        rig.events.clear()
+
+        await rig.controller.settle_confirmation(declined, model_settings())
+
+        assert rig.said() == "Theek hai, delete nahi kiya."
+        assert len(provider.requests) == 1
 
 
 # ==========================================

@@ -37,6 +37,16 @@ class ReasoningDecision(BaseModel):
         le=1.0,
         description="Reasoning evaluation confidence [0.0 - 1.0]",
     )
+    is_degraded: bool = Field(
+        default=False,
+        description=(
+            "True when this decision is a stand-in produced because nothing could classify the request, "
+            "rather than a decision reasoned from what the user asked. A degraded decision asserts no "
+            "intent and must never be reported to the user as an answer or an accomplished action: the "
+            "requestable routes get first refusal, and only a request none of them can act on is reported "
+            "as one."
+        ),
+    )
     reasoning_summary: str | None = Field(
         default=None,
         description="Concise human-readable rationale of the decision",

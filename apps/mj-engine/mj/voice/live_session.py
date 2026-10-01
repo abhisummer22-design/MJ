@@ -7,7 +7,10 @@ decides *which* tool to call, never whether it's allowed to run.
 Barge-in (the user talking over MJ's own speech) is handled entirely by Live's own VAD:
 `server_content.interrupted` is the signal, and the caller is expected to stop playback and
 drop anything still queued when it sees an `interrupted` event - no client-side detection
-needed for audio-vs-audio interruption.
+needed for audio-vs-audio interruption. An interrupt also cancels any tool call that is in
+flight at that moment: the audio stopping is the client half, and a tool that carried on after
+"stop" is the engine half of the same gesture. Tool calls run as tasks precisely so that the
+receive loop stays free to see that signal while one is running.
 
 Config choices here (thinking_budget=0, a short system_instruction, model "-latest") are
 not guesses - see docs/reports (or the session that built this) for the live A/B: they were
@@ -26,7 +29,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 
-from mj.agent.models import AgentStatus
+from mj.agent.models import AgentResult, AgentStatus
 from mj.core.config import Settings, get_settings
 from mj.core.logging import get_logger
 from mj.core.session_logger import log_session_activity
@@ -480,8 +483,139 @@ class LiveVoiceSession:
                 window_max_send = 0.0
 
     async def _drain(self, session: Any) -> AsyncIterator[VoiceEvent]:
+        """Everything Live sends, as events - with tool calls running as cancellable tasks.
+
+        A tool call used to be awaited inline, in the middle of this loop. Nothing was reading
+        `session.receive()` for the whole of that window, so a user who interrupted while a tool
+        was running had only their audio stopped: the tool itself ran to completion and its
+        result was still handed back to Live. Both text entry points already run the identical
+        call as a task that the interrupt path can cancel; this is the same shape, and the
+        interruption arrives as the `interrupted` event below.
+        """
+        # One task per function call still in flight, so an interrupt can cancel the ones it
+        # lands during. The receive loop keeps running while they do, which is what it could not
+        # do before - that is the whole fix.
+        in_flight: dict[str, asyncio.Task[Any]] = {}
+        # Per call id, what to report and answer Live with once its task finishes.
+        calls: dict[str, tuple[Any, str, float]] = {}
+        try:
+            async for response in self._drain_receiving(session, in_flight, calls):
+                yield response
+        finally:
+            # The connection going away must not leave a tool running on the user's PC after it:
+            # anything still in flight is cancelled here for the same reason an interrupt cancels
+            # it. Awaited so the cancellation is delivered before the session is torn down.
+            outstanding = list(in_flight.values())
+            for task in outstanding:
+                task.cancel()
+            for task in outstanding:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            in_flight.clear()
+            calls.clear()
+
+    async def _report_finished_tools(
+        self,
+        session: Any,
+        in_flight: dict[str, asyncio.Task[Any]],
+        calls: dict[str, tuple[Any, str, float]],
+    ) -> AsyncIterator[VoiceEvent]:
+        """Report and answer Live with every tool call that has finished, and yield their status.
+
+        Also reports the two ways a call can end without a result: cancelled by an interrupt
+        (nothing is sent back - the user has taken the turn), and raised (reported as a failed
+        action, so a broken tool does not take the whole voice session down with it).
+        """
+        for call_id, task in list(in_flight.items()):
+            if not task.done():
+                continue
+            del in_flight[call_id]
+            fc, mj_name, tool_started_at = calls.pop(call_id)
+            tool_seconds = time.perf_counter() - tool_started_at
+            if task.cancelled():
+                # Interrupted while it ran. No result goes to Live: the user has taken the turn
+                # back, so an answer for work they just cancelled is not wanted - and cancelling
+                # is what stopped the work, not suppressing its report. The status event still
+                # goes to the client, or its panel would sit on "Running" for a tool that is
+                # never going to report anything.
+                self._log_timing("VOICE_TOOL_CANCELLED", f"tool={mj_name} seconds={tool_seconds:.2f}")
+                yield VoiceEvent(
+                    type="tool_status",
+                    detail={"phase": "finished", "tool": mj_name, "status": "CANCELLED", "summary": "Stopped."},
+                )
+                continue
+            failure = task.exception()
+            if failure is not None:
+                logger.warning("Voice tool %s failed", mj_name, exc_info=failure)
+                self._log_timing(
+                    "VOICE_TOOL_ERROR", f"tool={mj_name} error={failure!r} seconds={tool_seconds:.2f}"
+                )
+                result = AgentResult(
+                    status=AgentStatus.FAILED,
+                    summary="The action could not be completed.",
+                    error=str(failure),
+                )
+            else:
+                result = task.result()
+            self._log_timing(
+                "VOICE_TOOL_RESULT",
+                f"tool={mj_name} status={result.status.value} summary={result.summary!r} seconds={tool_seconds:.2f}",
+            )
+            yield VoiceEvent(
+                type="tool_status",
+                detail={
+                    "phase": "finished",
+                    "tool": mj_name,
+                    "status": result.status.value,
+                    "summary": result.summary,
+                },
+            )
+            await session.send_tool_response(
+                function_responses=[types.FunctionResponse(id=fc.id, name=fc.name, response=_tool_result_payload(result))]
+            )
+            self._tool_response_sent_at = time.perf_counter()
+
+    async def _drain_receiving(
+        self,
+        session: Any,
+        in_flight: dict[str, asyncio.Task[Any]],
+        calls: dict[str, tuple[Any, str, float]],
+    ) -> AsyncIterator[VoiceEvent]:
+        """The receive loop, now driven explicitly so a finished tool can wake it.
+
+        `session.receive()` is an async generator, and `async for` over it can only be woken by
+        the next message from Live. A tool call usually finishes while Live sends nothing at all -
+        it is waiting to be given the answer - so the wait for the next message is raced against
+        the running tools instead.
+
+        One generator per turn, as the `async for` this replaced had: it ends when a turn
+        completes, and the outer loop opens the next one. Only one `__anext__` is ever outstanding
+        on it, so this stays a single reader of the socket - calling `receive()` again for a fresh
+        reader would replay the turn rather than continue it.
+        """
         while True:
-            async for response in session.receive():
+            incoming = session.receive()
+            next_message: asyncio.Task[Any] | None = None
+            while True:
+                if next_message is None:
+                    next_message = asyncio.ensure_future(incoming.__anext__())
+                done, _ = await asyncio.wait(
+                    {next_message, *in_flight.values()}, return_when=asyncio.FIRST_COMPLETED
+                )
+                # A tool that finished while nothing else arrived still has to be reported, and
+                # `next_message` is deliberately left running for the next round instead of being
+                # cancelled: it is this turn's single reader of the socket.
+                async for event in self._report_finished_tools(session, in_flight, calls):
+                    yield event
+                if next_message not in done:
+                    continue
+                try:
+                    response = next_message.result()
+                except StopAsyncIteration:
+                    await self._close_turn(incoming)
+                    return
+                next_message = None
+
                 if response.data:
                     if self._last_user_speech_at is not None or self._speech_ended_at is not None:
                         # The gap the user actually experiences: they stop talking, then wait. It is counted from
@@ -521,28 +655,14 @@ class LiveVoiceSession:
                             detail={"phase": "started", "tool": mj_name, "args": fc.args or {}},
                         )
                         tool_started_at = time.perf_counter()
-                        result = await execute_voice_tool_call(fc.name, fc.args or {}, self.session_id, request_id)
-                        tool_seconds = time.perf_counter() - tool_started_at
-                        self._log_timing(
-                            "VOICE_TOOL_RESULT",
-                            f"tool={mj_name} status={result.status.value} summary={result.summary!r} "
-                            f"seconds={tool_seconds:.2f}",
+                        # Started as a task, not awaited here: this loop has to keep reading
+                        # `session.receive()`, or the `interrupted` that arrives while this runs
+                        # is never seen and the tool is never cancelled.
+                        task = asyncio.create_task(
+                            execute_voice_tool_call(fc.name, fc.args or {}, self.session_id, request_id)
                         )
-                        yield VoiceEvent(
-                            type="tool_status",
-                            detail={
-                                "phase": "finished",
-                                "tool": mj_name,
-                                "status": result.status.value,
-                                "summary": result.summary,
-                            },
-                        )
-                        await session.send_tool_response(
-                            function_responses=[
-                                types.FunctionResponse(id=fc.id, name=fc.name, response=_tool_result_payload(result))
-                            ]
-                        )
-                        self._tool_response_sent_at = time.perf_counter()
+                        in_flight[fc.id] = task
+                        calls[fc.id] = (fc, mj_name, tool_started_at)
 
                 if response.tool_call_cancellation:
                     logger.info("Live cancelled in-flight tool call(s): %s", response.tool_call_cancellation.ids)
@@ -557,6 +677,17 @@ class LiveVoiceSession:
                 sc = response.server_content
                 if sc:
                     if sc.interrupted:
+                        # Barge-in: the user took the turn back. Stop the work, not just the
+                        # audio - a tool that kept going after "stop" is the defect this is here
+                        # for. Cancellation propagates into the in-flight run_task, so a
+                        # destructive tool stops where it stands.
+                        for call_id, task in list(in_flight.items()):
+                            if not task.done():
+                                task.cancel()
+                        if in_flight:
+                            self._log_timing(
+                                "VOICE_INTERRUPT_CANCELLED_TOOLS", f"tools={sorted(calls[i][1] for i in in_flight)}"
+                            )
                         yield VoiceEvent(type="interrupted")
                     if sc.output_transcription and sc.output_transcription.text:
                         self._log_timing("VOICE_ASSISTANT_SPEECH", f"text={sc.output_transcription.text!r}")
@@ -590,3 +721,15 @@ class LiveVoiceSession:
                             # this must never delay delivering turn_complete to the user.
                             self._run_in_background(self._capture_memory(full_text, previous_text=previous_turn))
                         yield VoiceEvent(type="turn_complete")
+                    # No turn-end check here: the real `session.receive()` generator ends itself
+                    # when a turn completes, which is the same turn-over the `async for` this loop
+                    # replaced did, and it arrives as StopAsyncIteration above. Returning on
+                    # `sc.turn_complete` as well would cut a turn short on the last message of it.
+
+    @staticmethod
+    async def _close_turn(incoming: Any) -> None:
+        """Let the turn's generator finish rather than leaving it suspended mid-iteration."""
+        aclose = getattr(incoming, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(Exception):
+                await aclose()

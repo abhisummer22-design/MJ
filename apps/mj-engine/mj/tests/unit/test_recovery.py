@@ -19,6 +19,7 @@ from mj.execution import (
 from mj.recovery import (
     FailureClass,
     FailureClassifier,
+    RecoveryDecision,
     RecoveryEngine,
     RecoveryGuard,
     RecoveryPolicyTable,
@@ -409,3 +410,162 @@ async def test_recovery_engine_aborts_after_max_attempts(
     assert evaluated.outcome == EvaluationOutcome.FAILED
     assert evaluated.verified is False
     assert "exhausted" in evaluated.summary.lower() or "aborted" in evaluated.summary.lower()
+
+
+# ==========================================
+# 6. The guard must judge the decision that actually runs
+# ==========================================
+#
+# `recover_step` used to hand the guard the DiagnosisResult rather than the recovery decision.
+# The guard read `recommended_strategy` off it - ALTERNATIVE, which every NOT_FOUND diagnosis
+# recommends - and then asked that same object for `alternative_tool`, a field a DiagnosisResult
+# never has. So every NOT_FOUND recovery was rejected with:
+#
+#     Recovery aborted: Guard rejection: Alternative tool 'None' is not registered in ToolRegistry.
+#
+# The real alternative was sitting on the recovery context the whole time, and the strategy
+# reads it from there. So ordinary commands failed with a nonsense complaint about a tool that
+# was never named, and the actual failure disappeared behind it.
+
+
+async def _recover_a_missing_tool(recovery_engine, recovery_registry, tool_name: str):
+    """Drive recover_step for a tool that reported NOT_FOUND, and return the outcome."""
+    dispatcher = ToolDispatcher(registry=recovery_registry)
+    perm_engine = PermissionEngine()
+    orchestrator = ActionOrchestrator(dispatcher=dispatcher, permission_engine=perm_engine, registry=recovery_registry)
+    verification_engine = VerificationEngine(observer=SystemObserver(), evaluator=ResultEvaluator())
+
+    call = ToolCall(call_id="c_nf", tool_name=tool_name, arguments={}, task_id="task_nf", step_id="step_nf")
+    result = ToolResult(
+        call_id="c_nf",
+        tool_name=tool_name,
+        success=False,
+        error=DomainError(code="TOOL_NOT_FOUND", message="not found"),
+    )
+    step = TaskStep(
+        step_id="step_nf",
+        task_id="task_nf",
+        sequence=0,
+        description="Missing step",
+        tool_call=call,
+        tool_result=result,
+        status=TaskStepStatus.FAILED,
+    )
+
+    return await recovery_engine.recover_step(
+        step=step,
+        orchestrator=orchestrator,
+        permission_engine=perm_engine,
+        verification_engine=verification_engine,
+        max_attempts=3,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_missing_tool_recovers_through_its_registered_alternative(
+    recovery_engine: RecoveryEngine,
+    recovery_registry: ToolRegistry,
+):
+    """browser.chrome has browser.edge registered as its alternative, so that path must work.
+
+    Both halves are already true in the fixtures: `known_alternatives` maps one to the other and
+    the registry holds browser.edge. Before the fix this aborted at the guard without trying.
+    """
+    evaluated = await _recover_a_missing_tool(recovery_engine, recovery_registry, "browser.chrome")
+
+    assert "Alternative tool 'None'" not in evaluated.summary
+    assert "not registered in ToolRegistry" not in evaluated.summary
+    assert "browser.edge" in evaluated.summary
+
+
+@pytest.mark.asyncio
+async def test_recovery_never_reports_a_missing_alternative_as_a_tool_called_None(
+    recovery_engine: RecoveryEngine,
+    recovery_registry: ToolRegistry,
+):
+    """No failure may ever be reported as an alternative tool literally named 'None'."""
+    for tool_name in ("browser.chrome", "system.open_application", "mock.always_failing_tool"):
+        evaluated = await _recover_a_missing_tool(recovery_engine, recovery_registry, tool_name)
+
+        assert "Alternative tool 'None'" not in evaluated.summary, (
+            f"{tool_name} was blamed on a tool named 'None', which was never proposed"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_missing_tool_with_no_alternative_says_so_instead_of_guessing(
+    recovery_engine: RecoveryEngine,
+    recovery_registry: ToolRegistry,
+):
+    """With nothing registered to switch to, the honest outcome is an abort that explains itself.
+
+    Two different problems used to report as one: "no alternative was chosen" and "the chosen
+    alternative is not registered" both became a registry complaint, which sends you looking in
+    the registry when the real answer is that there was nothing to switch to.
+    """
+    evaluated = await _recover_a_missing_tool(recovery_engine, recovery_registry, "system.open_application")
+
+    assert "not registered in ToolRegistry" not in evaluated.summary
+    # It must name the tool that actually failed. Letting the alternative-tool strategy run with
+    # nothing to switch to produced a message about strategy mechanics - "the strategy was chosen
+    # without naming an alternative tool" - which says nothing about system.open_application, and
+    # so told the reader nothing about what went wrong.
+    assert "system.open_application" in evaluated.summary
+    assert "alternative-tool strategy" not in evaluated.summary
+
+
+# The guard is also called from `plan_recovery`, which builds a real decision from the policy
+# table. That path can still reach the alternative-tool branch with nothing to switch to, so the
+# distinction between "nothing was proposed" and "what was proposed is not registered" is
+# exercised here directly rather than only through recover_step - where the caller now steps over
+# to ABORT before the guard ever sees it.
+
+
+def test_the_guard_says_when_no_alternative_was_proposed(policy_table: RecoveryPolicyTable, recovery_registry: ToolRegistry):
+    guard = RecoveryGuard(registry=recovery_registry)
+    decision = RecoveryDecision(
+        strategy=RecoveryStrategy.ALTERNATIVE,
+        reason="tool missing",
+        alternative_tool=None,
+    )
+
+    is_safe, reason = guard.validate_plan(
+        decision=decision,
+        attempt_number=1,
+        max_attempts=3,
+        recent_fingerprints=[],
+        current_fingerprint="some.tool:NOT_FOUND:TOOL_NOT_FOUND",
+        tool_name="some.tool",
+        arguments={},
+    )
+
+    assert is_safe is False
+    # Not a registry complaint: nothing was ever named, so the registry is not where the answer is.
+    assert "not registered in ToolRegistry" not in reason
+    assert "without naming an alternative tool" in reason
+
+
+def test_the_guard_does_say_when_the_named_alternative_is_not_registered(
+    policy_table: RecoveryPolicyTable,
+    recovery_registry: ToolRegistry,
+):
+    guard = RecoveryGuard(registry=recovery_registry)
+    decision = RecoveryDecision(
+        strategy=RecoveryStrategy.ALTERNATIVE,
+        reason="tool missing",
+        alternative_tool="tool.that.does.not.exist",
+    )
+
+    is_safe, reason = guard.validate_plan(
+        decision=decision,
+        attempt_number=1,
+        max_attempts=3,
+        recent_fingerprints=[],
+        current_fingerprint="some.tool:NOT_FOUND:TOOL_NOT_FOUND",
+        tool_name="some.tool",
+        arguments={},
+    )
+
+    assert is_safe is False
+    assert "tool.that.does.not.exist" in reason
+    assert "not registered in ToolRegistry" in reason

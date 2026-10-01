@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from mj.domain.common import MemoryID, utc_now
 from mj.domain.enums import MemoryCategory
@@ -78,3 +78,44 @@ class MemoryItem(BaseModel):
     created_at: datetime = Field(default_factory=utc_now, description="Creation timestamp")
     updated_at: datetime = Field(default_factory=utc_now, description="Last update timestamp")
     expires_at: datetime | None = Field(default=None, description="Expiration timestamp if temporary")
+
+
+class MemorySaveOutcome(BaseModel):
+    """What became of the memory one turn tried to keep.
+
+    Saving is not a yes/no. The caller can get a newly stored record, a record folded into an
+    equivalent one already held (DEDUPLICATED), nothing at all because the message never asked for
+    anything to be kept (NO_MEMORY_INTENT), or one of the REJECTED_* reasons the policy layer gives.
+    Every one of those is the system working correctly, and none of them is an error - `failed` is
+    false for all of them, including the rejections, because refusing to keep a credential is memory
+    doing its job.
+
+    `error` is set only when the save itself broke: a database that would not write, an embedding
+    model that would not load. That is the one case where a caller who is told nothing is left
+    believing a working system, so it is reported instead of swallowed.
+    """
+
+    status: str = Field(
+        ...,
+        min_length=1,
+        description="STORED, DEDUPLICATED, NO_MEMORY_INTENT, CAPTURE_DISABLED, or a REJECTED_* reason",
+    )
+    memory_id: str | None = Field(
+        default=None,
+        description="The record that was stored or updated, when the outcome produced one",
+    )
+    error: str | None = Field(
+        default=None,
+        description="Why the memory store itself failed, when it did. Absent for every ordinary outcome",
+    )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def failed(self) -> bool:
+        """Whether the memory store broke, as opposed to declining to store.
+
+        Serialized, because the whole point of this object is that the caller can see it: a
+        `REJECTED_*` reason and a broken store both arrive as a 200 with a `memory` field, and only
+        this says which one it was.
+        """
+        return self.error is not None

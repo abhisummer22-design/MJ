@@ -36,7 +36,11 @@ test.describe("MJ Desktop UI Smoke Suite", () => {
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ confirmations: pendingConfirmationItems }),
+          // A bare array, which is what the client actually asks for
+          // (`request<ConfirmationItem[]>("/confirmations/pending")`). This fixture used to wrap it
+          // in `{ confirmations: [...] }`, which the app correctly refused - so the seeded pending
+          // confirmation never appeared and this test could only ever fail.
+          body: JSON.stringify(pendingConfirmationItems),
         });
       }
 

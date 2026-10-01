@@ -63,8 +63,12 @@ Desktop.ini
 *~
 
 # AI Agent & local environment artifacts
+#
+# `.roomodes` (the 13 CRITICAL INVARIANTS every agent on this repo is held to) and `.coderabbit.yaml`
+# (the review rules CI runs) are deliberately NOT listed here. They were ignored until an audit found
+# that both the agent guardrails and the review config reached only this machine: a fresh clone - which
+# is what CI builds and what any other developer or agent gets - had neither. `test_agent_guardrails_are_not_gitignored`
+# keeps it that way; if you re-add either name here, that test fails.
 .agents/
 .claude/
 .planning/
-.roomodes
-.coderabbit.yaml

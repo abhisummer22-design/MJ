@@ -8,6 +8,13 @@ from mj.confirmation.events import (
     register_confirmation_listener,
     unregister_confirmation_listener,
 )
+from mj.confirmation.http_gate import (
+    CONFIRMATION_WINDOW_SECONDS,
+    HTTP_SESSION_ID,
+    ConfirmationUnavailableError,
+    PendingConfirmation,
+    raise_confirmation,
+)
 from mj.confirmation.models import (
     ConfirmationCreateRequest,
     ConfirmationItem,
@@ -26,6 +33,8 @@ from mj.confirmation.policy import (
 from mj.confirmation.service import ConfirmationService
 
 __all__ = [
+    "CONFIRMATION_WINDOW_SECONDS",
+    "HTTP_SESSION_ID",
     "VALID_TRANSITIONS",
     "ConfirmationCreateRequest",
     "ConfirmationError",
@@ -37,9 +46,12 @@ __all__ = [
     "ConfirmationResolvedEvent",
     "ConfirmationResponse",
     "ConfirmationService",
+    "ConfirmationUnavailableError",
     "InvalidConfirmationStateError",
+    "PendingConfirmation",
     "emit_confirmation_requested",
     "emit_confirmation_resolved",
+    "raise_confirmation",
     "register_confirmation_listener",
     "sanitize_arguments",
     "unregister_confirmation_listener",

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -16,11 +17,13 @@ from mj.agent.policy import AgentPolicyConfig
 from mj.agent.task_store import (
     RESUMABLE_STATUSES,
     StoredTaskUnreadableError,
-    cancel_task as store_cancel_task,
     load_task,
     remaining_steps,
     reset_task_for_retry,
     save_task,
+)
+from mj.agent.task_store import (
+    cancel_task as store_cancel_task,
 )
 from mj.confirmation.models import ConfirmationItem
 from mj.context import ContextManager
@@ -36,9 +39,9 @@ from mj.execution.models import ExecutionContext
 from mj.execution.orchestrator import ActionOrchestrator
 from mj.memory.manager import MemoryManager
 from mj.nlp.command_matcher import is_clear_chat_command
+from mj.nlp.request_guard import NOT_A_REQUEST_REPLY, is_meaningful_request
 from mj.nlp.service import NLPService
 from mj.reasoning.engine import ReasoningEngine
-
 from mj.reasoning.models import ReasoningInput
 from mj.recovery.engine import RecoveryEngine
 from mj.security.evaluator import PermissionEngine
@@ -137,7 +140,18 @@ class AgentController:
             runner=self.llm_turns,
             config=self.config,
             settings_factory=get_settings,
+            is_busy=self.is_busy,
         )
+
+    def is_busy(self, session_id: str) -> bool:
+        """Whether a chat turn is streaming for this session right now.
+
+        Both paths that can hold a turn keep the session in `_active_sessions` for as long as they do: a
+        keyword-routed run for the whole run, a model turn until its stream is closed. A reply with no
+        connection to the current exchange (a confirmation that expired, say) uses this to wait its turn
+        rather than land inside the answer being written.
+        """
+        return session_id in self._active_sessions
 
     def schedule_confirmation_outcome(
         self, item: ConfirmationItem, settings: Settings | None = None, *, announce: bool | None = None
@@ -392,6 +406,31 @@ class AgentController:
         working_context: Any | None = None,
     ) -> AgentResult:
         """Internal pipeline execution within the timeout boundary."""
+        # 1. Is this a request at all?
+        #
+        # The one gate in front of tool dispatch. A message that cannot plausibly be a request gets
+        # a single line back and no task, so nothing downstream - the entity extractor, the keyword
+        # cascade, the planner - is given anything to act on. It runs before normalisation because
+        # the test is about the text itself, and because a turn that is going to be refused should
+        # cost nothing.
+        #
+        # The status is WAITING_USER because that is what it is, and because both transports
+        # (`ws.py` and `chat.py`) already deliver an AgentResult summary verbatim for a status that
+        # is neither a completed chat turn nor a stopped action - so the line reaches the user
+        # without a model call and without a second code path here.
+        if not is_meaningful_request(user_input):
+            state.status = AgentStatus.WAITING_USER
+            logger.info("Input is not a request; nothing planned for %r.", user_input)
+            await emit_agent_event(
+                "AGENT_WAITING_USER",
+                {"agent_run_id": state.agent_run_id, "reason": NOT_A_REQUEST_REPLY},
+            )
+            return AgentResult(
+                status=AgentStatus.WAITING_USER,
+                summary=NOT_A_REQUEST_REPLY,
+                user_action_required=True,
+            )
+
         # 2. NLP Normalization
         state.status = AgentStatus.UNDERSTANDING
         if normalized_input is None:
@@ -456,7 +495,18 @@ class AgentController:
         )
 
         # Handle Immediate Responses (No Task Execution Needed)
-        if route_decision.route_type in (RouteType.DIRECT_RESPONSE, RouteType.MEMORY_RESPONSE):
+        #
+        # A degraded decision is the reasoning engine saying it could not classify this request at
+        # all, so a DIRECT_RESPONSE route on one is a default rather than a finding. Answering it
+        # here put the engine's own goal on the screen - for an unrecognised action request that
+        # goal is an echo of the user's words - under COMPLETED, which is how "shutdown karo"
+        # reported itself as done without anything being shut down. Those requests go on to the
+        # keyword routes below, which need no model, and are only answered if something there can
+        # act on them.
+        if (
+            route_decision.route_type in (RouteType.DIRECT_RESPONSE, RouteType.MEMORY_RESPONSE)
+            and not reasoning_decision.is_degraded
+        ):
             state.status = AgentStatus.COMPLETED
             summary = route_decision.goal or "Direct response generated."
             self.working_context_manager.record_assistant_response(session_id, summary)
@@ -494,7 +544,11 @@ class AgentController:
         state.task_id = task_id
 
         # Multi-Step Browser Goal Planning (Phase 2.18)
-        if self.tool_registry.get("browser.open") and (
+        # A degraded decision is excluded deliberately: this shortcut is entered on one word
+        # ("youtube") in a request nothing could classify, and letting that drive real browser
+        # navigation is a guess with side effects. The keyword cascade below is what an unhandled
+        # request gets instead.
+        if not reasoning_decision.is_degraded and self.tool_registry.get("browser.open") and (
             route_decision.route_type == RouteType.BROWSER_ACTION
             or route_decision.target_capability == TargetCapability.BROWSER
             or "youtube" in user_input.lower()
@@ -545,6 +599,30 @@ class AgentController:
         if not planned_steps:
             # No registered capability matched this request. Say so honestly instead of
             # falling back to an unrelated tool and reporting a fabricated success.
+            #
+            # For a degraded decision this is the end of the road: the reasoning engine could not
+            # classify the request and no keyword route can act on it either, so the honest report
+            # is a failure that says the request was not carried out. COMPLETED is wrong here even
+            # with an honest sentence - it is the status the UI reads as "done" - and a failure is
+            # what the transport already renders as the action not having happened.
+            if reasoning_decision.is_degraded:
+                summary = (
+                    "I could not do that - I could not work out which action you wanted, and nothing "
+                    "was changed. Try naming the app, file or setting you mean."
+                )
+                state.status = AgentStatus.FAILED
+                self.working_context_manager.record_assistant_response(session_id, summary)
+                await emit_agent_event(
+                    "AGENT_FAILED",
+                    {"agent_run_id": state.agent_run_id, "task_id": task_id, "error": summary},
+                )
+                return AgentResult(
+                    status=AgentStatus.FAILED,
+                    task_id=task_id,
+                    summary=summary,
+                    error="UNRECOGNISED_REQUEST",
+                )
+
             summary = "I'm not sure what specific action to take here - could you be more specific (which app, file, or folder)?"
             state.status = AgentStatus.COMPLETED
             self.working_context_manager.record_assistant_response(session_id, summary)
@@ -612,7 +690,6 @@ class AgentController:
             or "ai news" in text.lower()
             or "official docs" in text.lower()
         ):
-            import re
             clean_query = text
             # Strip common command words and query wrappers
             clean_query = re.sub(
@@ -686,7 +763,6 @@ class AgentController:
                         active_obj = str(ent.normalized_value)
                         break
 
-            import re
             # 1. Hindi "X ko Y (mein) [move/copy/rename] karo"
             if " ko " in text:
                 parts = text.split(" ko ", 1)
@@ -737,7 +813,14 @@ class AgentController:
 
 
         # 4. System Create Folder
-        if "folder" in text.lower() or "bana" in text.lower() or "create" in text.lower():
+        #
+        # A creation verb, not the bare word "folder". On its own, "folder" matched any sentence
+        # that merely mentioned one, so "compress the folder" and "empty the recycle bin" created
+        # a directory named MJ and reported the request handled - the same failure this rule was
+        # meant to avoid, reached by a different route. Naming a folder is not asking to create one.
+        if "bana" in text.lower() or "create" in text.lower() or re.search(
+            r"\b(?:folder|directory|dir)\s+(?:banao|bana|create|make|banani|bana\s+do)\b", text.lower()
+        ):
             folder_name = "MJ"
             if resolved_req and resolved_req.entities:
                 for ent in resolved_req.entities:
@@ -773,7 +856,6 @@ class AgentController:
                 value = 50.0
 
             # Extract numeric value if present
-            import re
             num_match = re.search(r"\b(\d{1,3})\b", text)
             if num_match:
                 extracted_num = float(num_match.group(1))
@@ -799,7 +881,6 @@ class AgentController:
                 value = 50.0
 
             # Extract numeric value if present
-            import re
             num_match = re.search(r"\b(\d{1,3})\b", text)
             if num_match:
                 extracted_num = float(num_match.group(1))
@@ -904,7 +985,15 @@ class AgentController:
             return "system.window_control", {"action": action, "target": target}
 
         # 9. System Info
-        if "system" in text.lower() or "info" in text.lower():
+        #
+        # Keyed on the two words together, not on either alone. On its own, "system" matched any
+        # sentence with the word in it, so "shut down the system" and "lock the system" read as a
+        # request for system information - which reports the question being answered when the thing
+        # asked for was a power action. A request to be told about the machine has to say so.
+        lower_text = text.lower()
+        if "system info" in lower_text or "system ki info" in lower_text or re.search(
+            r"\b(?:system|pc|computer)\s+(?:info|information|details?|status)\b", lower_text
+        ):
             return "system.get_system_info", {}
 
         # 10. File Explorer / My Computer / known folders / drives (Phase 2.4).

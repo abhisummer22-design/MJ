@@ -751,6 +751,25 @@ class RecoveryStrategyRegistry:
         # 3. Safe fallback
         return self._strategies[RecoveryStrategy.ABORT]
 
+    def select_first_available(
+        self, diagnosis: DiagnosisResult, exclude: set[RecoveryStrategy] | None = None
+    ) -> BaseRecoveryStrategy:
+        """First registered candidate strategy that is not excluded, falling back to ABORT.
+
+        `select_strategy` returns the recommended strategy even when it cannot actually run - a
+        NOT_FOUND diagnosis always recommends ALTERNATIVE, because the diagnosis has no way to
+        know whether an alternative tool is registered. This is how a caller steps over that.
+        """
+        excluded = exclude or set()
+        for cand in diagnosis.candidate_strategies:
+            normalised = RecoveryStrategy.BOUNDED_RETRY if cand == RecoveryStrategy.RETRY else cand
+            if normalised in excluded:
+                continue
+            strat = self._strategies.get(normalised)
+            if strat:
+                return strat
+        return self._strategies[RecoveryStrategy.ABORT]
+
 
 _default_recovery_strategy_registry: RecoveryStrategyRegistry | None = None
 
