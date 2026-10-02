@@ -173,7 +173,15 @@ export function useWebSocket() {
         case "AGENT_CANCELLED":
           // Only the run whose progress this card is showing may retire it. A background run
           // finishing beside a live one used to wipe the card the user was watching.
-          if (message.agent_run_id === activeAgentRunIdRef.current) {
+          if (
+            // Clear when this is the run whose progress the card is showing - but also clear when the
+            // run could not be identified at all. A tool event carries no agent_run_id, so the card
+            // can be showing a run this client never learned the id of; there is then nothing to match
+            // against and the card would sit there claiming MJ was still working long after it
+            // finished. Only a *known* other run is left alone, which is the background case.
+            activeAgentRunIdRef.current === null ||
+            message.agent_run_id === activeAgentRunIdRef.current
+          ) {
             activeAgentRunIdRef.current = null;
             setActiveAgentTask(null);
           }

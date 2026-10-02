@@ -33,7 +33,20 @@ export function useMJActivity(): MJActivitySnapshot {
   const messages = useChatStore((s) => s.messages);
   const voiceStatus = useChatStore((s) => s.voiceStatus);
 
-  const taskRunning = Boolean(activeAgentTask?.taskId) && activeAgentTask?.status !== "COMPLETED";
+  // `status` holds the event type that last touched the card (AGENT_STARTED, TOOL_STARTED,
+// AGENT_STEP_COMPLETED...). It was compared against "COMPLETED", a value that never occurs there, so
+// the check could never say "not running" - the indicator relied entirely on the card being cleared.
+// These are the names the engine actually ends a run with.
+const TERMINAL_AGENT_STATUSES = new Set([
+  "AGENT_COMPLETED",
+  "AGENT_ABORTED",
+  "AGENT_FAILED",
+  "AGENT_CANCELLED",
+  "COMPLETED",
+]);
+
+const taskRunning =
+  Boolean(activeAgentTask?.taskId) && !TERMINAL_AGENT_STATUSES.has(String(activeAgentTask?.status));
 
   let activity: MJActivity;
   let reason: string;

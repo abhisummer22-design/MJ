@@ -161,6 +161,28 @@ describe("background turns cannot take over the answer on screen", () => {
 
     expect(useChatStore.getState().activeAgentTask).toBeNull();
   });
+
+  it("a card shown for a run the client could not identify is still cleared when work finishes", async () => {
+    // TOOL_STARTED carries no agent_run_id at all - the engine's ToolExecutionStartedEvent has only
+    // task_id, step_id, call_id and tool_name. So it fills the card while leaving the tracked run id
+    // unset, and the terminal event that follows cannot match it. The result is a card that says MJ is
+    // still working long after the work finished.
+    const { result } = renderHook(() => useWebSocket());
+    await act(async () => {
+      result.current.sendStreamingMessage("review the project");
+    });
+    emit({ type: "RESPONSE_START", request_id: MINE });
+    emit({ type: "RESPONSE_COMPLETE", request_id: MINE });
+
+    // The chat is idle now, so this tool event is shown - exactly as it would be for a real turn.
+    emit({ type: "TOOL_STARTED", task_id: "task-mine", step_id: "step-1", tool_name: "browser.open" });
+    expect(useChatStore.getState().activeAgentTask?.taskId).toBe("task-mine");
+
+    // The run finishes, and reports which run it was - but the client never learned that id.
+    emit({ type: "AGENT_COMPLETED", agent_run_id: "run-mine", task_id: "task-mine" });
+
+    expect(useChatStore.getState().activeAgentTask).toBeNull();
+  });
 });
 
 describe("background turns are still shown when nothing else is happening", () => {
