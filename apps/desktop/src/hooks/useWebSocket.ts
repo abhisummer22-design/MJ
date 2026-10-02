@@ -51,21 +51,34 @@ export function useWebSocket() {
   const activeAgentRunIdRef = useRef<string | null>(null);
 
   /**
-   * Whether an agent event belongs to a run this card should show. Same rule as RESPONSE_START:
-   * ours always, a background run only while nothing is in flight.
+   * Whether an agent event belongs to a run this card should show.
+   *
+   * Keyed on the agent run id, not the request id. Only `AGENT_STARTED` carries a `request_id` - the
+   * events the loop emits while actually working (VERIFYING, AGENT_STEP_STARTED, TOOL_STARTED) do
+   * not - so a request-id test discarded the live turn's own progress for the whole turn, and the
+   * card sat on "Preparing…" with no step count and no tool name until it finished.
    */
   const adoptAgentEvent = useCallback((message: WSAgentEventMessage): boolean => {
-    const requestId = typeof message.request_id === "string" ? message.request_id : undefined;
-    if (!requestId || !issuedRequestIdsRef.current.has(requestId)) {
-      const { isStreaming, isLoading } = useChatStore.getState();
-      if (isStreaming || isLoading) {
-        return false;
+    const runId = typeof message.agent_run_id === "string" ? message.agent_run_id : undefined;
+    const tracked = activeAgentRunIdRef.current;
+
+    // The run this card is already showing.
+    if (tracked !== null && runId === tracked) {
+      return true;
+    }
+
+    if (tracked === null) {
+      // Nothing is being shown, so this is the run to start showing - including events that carry no
+      // run id at all, of which there are several.
+      if (runId) {
+        activeAgentRunIdRef.current = runId;
       }
+      return true;
     }
-    if (typeof message.agent_run_id === "string") {
-      activeAgentRunIdRef.current = message.agent_run_id;
-    }
-    return true;
+
+    // A different run while ours is showing. Only worth taking over when nothing is in flight.
+    const { isStreaming, isLoading } = useChatStore.getState();
+    return !isStreaming && !isLoading;
   }, []);
 
   const handleServerMessage = useCallback(
@@ -175,11 +188,13 @@ export function useWebSocket() {
           // finishing beside a live one used to wipe the card the user was watching.
           if (
             // Clear when this is the run whose progress the card is showing - but also clear when the
-            // run could not be identified at all. A tool event carries no agent_run_id, so the card
-            // can be showing a run this client never learned the id of; there is then nothing to match
-            // against and the card would sit there claiming MJ was still working long after it
-            // finished. Only a *known* other run is left alone, which is the background case.
+            // run could not be identified at all. Several terminal events carry no agent_run_id
+            // (AGENT_CANCELLED from the confirmation flow among them), so the card can be showing a
+            // run this client never learned the id of; there is then nothing to match against and the
+            // card would sit there claiming MJ was still working long after it finished. Only a
+            // *known* other run is left alone, which is the background case.
             activeAgentRunIdRef.current === null ||
+            message.agent_run_id === undefined ||
             message.agent_run_id === activeAgentRunIdRef.current
           ) {
             activeAgentRunIdRef.current = null;
@@ -248,8 +263,36 @@ export function useWebSocket() {
     };
   }, [handleServerMessage]);
 
+  // A socket that dies mid-turn must not leave the app locked. Nothing in the streaming flags is
+  // cleared by anything except a server message, so a dropped connection left `isStreaming` true
+  // forever: the composer stayed disabled, Stop aimed at a request that no longer existed, and
+  // every later message was silently discarded. Restarting the app was the only way out.
+  useEffect(() => {
+    const unsubscribeStatus = wsService.onStatusChange((status) => {
+      if (status !== "DISCONNECTED") {
+        return;
+      }
+      const state = useChatStore.getState();
+      if (!state.isStreaming && !state.isLoading) {
+        return;
+      }
+      const reqId = activeReqIdRef.current;
+      if (reqId && state.isStreaming) {
+        finishStreamingWithError(reqId, "Lost connection to the engine before the reply finished.");
+      }
+      activeReqIdRef.current = null;
+      activeAgentRunIdRef.current = null;
+      issuedRequestIdsRef.current.clear();
+      setLoading(false);
+      setActiveAgentTask(null);
+      setError("Lost connection to the engine. It is reconnecting.");
+    });
+
+    return () => unsubscribeStatus();
+  }, [finishStreamingWithError, setLoading, setError, setActiveAgentTask]);
+
   // The status poll is what notices the engine coming up. If the socket is not open by then (it may
-  // have been trying since before the engine existed), start it now rather than waiting out a backoff.
+  // have been trying from before the engine existed), start it now rather than waiting out a backoff.
   useEffect(() => {
     if (connectionStatus === "CONNECTED") {
       wsService.ensureConnected();

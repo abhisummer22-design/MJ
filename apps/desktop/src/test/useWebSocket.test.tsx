@@ -9,6 +9,7 @@ const ws = vi.hoisted(() => ({
   sendUserInput: vi.fn(),
   sendInterrupt: vi.fn(),
   onMessage: vi.fn(),
+  onStatusChange: vi.fn(() => () => undefined),
 }));
 const auth = vi.hoisted(() => ({ initSessionAuth: vi.fn() }));
 

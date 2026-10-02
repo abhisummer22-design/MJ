@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatStore } from "../state/chatStore";
 
 const handlers = new Set<(message: unknown) => void>();
+const statusHandlers = new Set<(status: string) => void>();
 const sendUserInput = vi.fn<(text: string) => string>();
 const sendInterrupt = vi.fn<(requestId: string) => void>();
 
@@ -33,6 +34,10 @@ vi.mock("../services/websocket", () => ({
     onMessage: (handler: (message: unknown) => void) => {
       handlers.add(handler);
       return () => handlers.delete(handler);
+    },
+    onStatusChange: (handler: (status: string) => void) => {
+      statusHandlers.add(handler);
+      return () => statusHandlers.delete(handler);
     },
   },
 }));
@@ -58,7 +63,7 @@ function assistantBubbles() {
 
 describe("background turns cannot take over the answer on screen", () => {
   beforeEach(async () => {
-    handlers.clear();
+    handlers.clear();    statusHandlers.clear();
     sendUserInput.mockReset();
     sendInterrupt.mockReset();
     sendUserInput.mockReturnValue(MINE);
@@ -187,7 +192,7 @@ describe("background turns cannot take over the answer on screen", () => {
 
 describe("background turns are still shown when nothing else is happening", () => {
   beforeEach(() => {
-    handlers.clear();
+    handlers.clear();    statusHandlers.clear();
     sendUserInput.mockReset();
     sendInterrupt.mockReset();
     useChatStore.getState().clearMessages();
@@ -212,7 +217,7 @@ describe("background turns are still shown when nothing else is happening", () =
 
 describe("our own turn reports its own completion", () => {
   beforeEach(() => {
-    handlers.clear();
+    handlers.clear();    statusHandlers.clear();
     sendUserInput.mockReset();
     sendUserInput.mockReturnValue(MINE);
     useChatStore.getState().clearMessages();
