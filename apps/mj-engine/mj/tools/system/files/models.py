@@ -51,6 +51,35 @@ DELETE_OPERATION_SPELLINGS: frozenset[str] = frozenset(
 """The subset of `OPERATION_ALIASES` that destroys the source. Derived, never written by hand."""
 
 
+def operation_spellings(value: Any) -> frozenset[str]:
+    """Every spelling that names the operation `value` stands for, lowercased.
+
+    `value` is whatever the caller happens to be holding, and there are two of those: the raw string a
+    model or an HTTP request carries, and the `FileOperationType` member pydantic has already validated it
+    into. `str()` cannot tell them apart - on 3.12 `str(FileOperationType.DELETE)` is
+    `'FileOperationType.DELETE'`, so anything comparing that against a set of spellings misses every
+    validated call while passing every raw one. That is why a security check written this way survives a
+    test that only feeds it strings.
+
+    So the enum's own value and name are both taken, which covers the member whichever way the enum is
+    defined, and everything else is read as the plain string it already is.
+    """
+    if isinstance(value, Enum):
+        candidates: tuple[Any, ...] = (value.value, value.name)
+    else:
+        candidates = (value,)
+    return frozenset(text for item in candidates if (text := str(item or "").strip().lower()))
+
+
+def is_destructive_operation(value: Any) -> bool:
+    """Whether `value` reaches `FileOperationType.DELETE`, in either the raw or the validated shape.
+
+    The one question the security layer keeps asking about a file tool's `operation`, asked of the alias
+    map above rather than of a list written out beside it.
+    """
+    return bool(operation_spellings(value) & DELETE_OPERATION_SPELLINGS)
+
+
 class FileOperationStatus(str, Enum):
     """Status of a controlled file operation execution."""
 

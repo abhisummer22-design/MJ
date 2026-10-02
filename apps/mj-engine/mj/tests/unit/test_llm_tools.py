@@ -21,6 +21,12 @@ from mj.agent.llm_tools import (
 )
 from mj.security.risk import DEFAULT_TOOL_POLICIES
 from mj.tools.registry import get_default_tool_registry
+from mj.tools.system.files.models import (
+    DELETE_OPERATION_SPELLINGS,
+    OPERATION_ALIASES,
+    FileOperationArgs,
+    FileOperationType,
+)
 
 # Keywords that are valid JSON Schema but that not every OpenAI-compatible endpoint accepts (Gemini's does not).
 UNPORTABLE = {"$ref", "$defs", "definitions", "anyOf", "oneOf", "allOf", "additionalProperties", "format", "default"}
@@ -413,12 +419,57 @@ def test_nulls_are_dropped_because_they_mean_not_given():
     assert args == {"action": "mute"}
 
 
-@pytest.mark.parametrize("word", ["delete", "DELETE", " del ", "remove", "erase"])
-def test_a_delete_through_the_general_file_tool_is_sent_to_the_confirming_tool(word: str):
+@pytest.mark.parametrize("word", sorted(DELETE_OPERATION_SPELLINGS))
+def test_every_destructive_spelling_the_file_tool_accepts_reaches_the_confirming_tool(word: str):
+    """Walk the tool's own alias map rather than a list of our own.
+
+    This used to check five hand-written spellings against a hand-written set of five, and the tool accepts
+    eight: `hatao`, `mitao` and `khatam` reach DELETE exactly as `delete` does and were not rerouted. Two
+    lists that both contain `delete` look right while one of them is short. Deriving the expectation from
+    the map is what makes a new destructive spelling fail here instead of passing quietly.
+    """
     name, args = prepare_llm_call("system.file_operations", {"operation": word, "source": "C:/x/report.txt"})
 
-    assert name == "system.delete_file"
+    assert name == "system.delete_file", f"'{word}' was not rerouted to the tool that asks the user first"
     assert args == {"source": "C:/x/report.txt"}
+
+
+@pytest.mark.parametrize("word", ["DELETE", " del ", "Delete", "  remove  "])
+def test_a_delete_spelled_differently_is_still_sent_to_the_confirming_tool(word: str):
+    name, _ = prepare_llm_call("system.file_operations", {"operation": word, "source": "C:/x/report.txt"})
+
+    assert name == "system.delete_file"
+
+
+@pytest.mark.parametrize("shape", ["member", "model_dump", "model_dump_json"])
+def test_a_delete_is_rerouted_however_the_operation_arrives(shape: str):
+    """The same two shapes the permission engine has to read, so the two cannot drift apart again.
+
+    `operation` reaches here as whatever the caller holds: the string a model sent, or the enum member
+    anything that validated it first left behind. Reading only `str(...)` matched the first and skipped the
+    second, since `str(FileOperationType.DELETE)` is `'FileOperationType.DELETE'` on Python 3.12.
+    """
+    args = FileOperationArgs(operation="delete", source="C:/x/report.txt")
+    operation: Any = {
+        "member": lambda: args.operation,
+        "model_dump": lambda: args.model_dump()["operation"],
+        "model_dump_json": lambda: args.model_dump(mode="json")["operation"],
+    }[shape]()
+
+    name, _ = prepare_llm_call("system.file_operations", {"operation": operation, "source": "C:/x/report.txt"})
+
+    assert name == "system.delete_file", f"a delete arriving as {shape} was not rerouted"
+
+
+@pytest.mark.parametrize("spelling", sorted(a for a, op in OPERATION_ALIASES.items() if op is not FileOperationType.DELETE))
+def test_the_operations_that_keep_their_data_stay_on_the_general_file_tool(spelling: str):
+    """The other half: deriving the destructive set must not reroute a rename, a copy or a move."""
+    name, args = prepare_llm_call(
+        "system.file_operations", {"operation": spelling, "source": "C:/x/a.txt", "destination": "C:/x/b.txt"}
+    )
+
+    assert name == "system.file_operations", f"'{spelling}' was rerouted to the delete tool"
+    assert args["operation"] == spelling
 
 
 def test_a_delete_with_no_source_keeps_no_arguments():

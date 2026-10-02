@@ -26,6 +26,7 @@ import json
 from typing import Any
 
 from mj.tools.registry import ToolRegistry
+from mj.tools.system.files.models import is_destructive_operation
 
 LLM_TOOL_NAMES: tuple[str, ...] = (
     "system.open_application",
@@ -262,8 +263,6 @@ where a user asked it to, and the cost of that is higher than the cost of a shor
 are ordered by how much the system misses without them, which is why dropping is from the front.
 """
 
-_DELETE_WORDS = frozenset({"delete", "del", "remove", "erase", "rm"})
-
 # JSON Schema keywords that describe a value's shape and that every OpenAI-compatible endpoint accepts.
 _KEPT_KEYWORDS = frozenset(
     {
@@ -305,9 +304,16 @@ def prepare_llm_call(mj_name: str, arguments: dict[str, Any]) -> tuple[str, dict
 
     Strips what a model may not set, drops nulls (a model's way of saying "not given"), and sends a delete
     that arrived through the general file tool to the one whose policy asks the user first.
+
+    "A delete" is decided by the file tool's own alias map (`is_destructive_operation`), not by a list kept
+    here. That list was a fourth hand-written copy of the same question and it was the shortest: it had
+    five spellings where the tool accepts eight, so `hatao`, `mitao` and `khatam` - which reach DELETE
+    exactly as `delete` does - were not rerouted. Nothing caught them; `mj.security.risk` escalated them to
+    the confirmed-delete policy on its own. A copy that is a subset of the truth is the one that drifts
+    quietly, because the longer list keeps the shorter one looking right.
     """
     cleaned = {key: value for key, value in arguments.items() if key not in NEVER_FROM_A_MODEL and value is not None}
-    if mj_name == "system.file_operations" and str(cleaned.get("operation", "")).strip().lower() in _DELETE_WORDS:
+    if mj_name == "system.file_operations" and is_destructive_operation(cleaned.get("operation")):
         source = cleaned.get("source")
         return "system.delete_file", ({"source": source} if source else {})
     return mj_name, cleaned

@@ -650,23 +650,6 @@ actually hears.
 """
 
 
-def _delete_operation_spellings() -> frozenset[str]:
-    """Every `operation` value that destroys the source, taken from the file tool's own alias map.
-
-    This used to be a hand-written set of four spellings while the tool accepted eight, so `rm`,
-    `hatao`, `mitao` and `khatam` were never classified as destructive and deleted a file with no
-    confirmation at all. `operation` is a required enum, so the alias map is the complete set of
-    ways to reach DELETE - deriving from it means a new destructive alias cannot be added without
-    also being classified.
-
-    Imported inside the function for the same reason the power and radio checks below do it: the
-    tool models sit downstream of this module.
-    """
-    from mj.tools.system.files.models import DELETE_OPERATION_SPELLINGS
-
-    return DELETE_OPERATION_SPELLINGS
-
-
 def assess_tool_risk(
     tool_name: str | None,
     route_decision: RouteDecision | None = None,
@@ -683,10 +666,16 @@ def assess_tool_risk(
         policy = DEFAULT_TOOL_POLICIES[tool_name]
         # Dynamic risk escalation: file delete action and file overwrite action are HIGH risk
         if tool_name in ("system.file_operations", "system.rename_file", "system.copy_file", "system.move_file"):
+            from mj.tools.system.files.models import is_destructive_operation
+
             t_lower = text_or_target.lower()
             goal_lower = route_decision.goal.lower() if route_decision else ""
-            operation = str((arguments or {}).get("operation") or "").strip().lower()
-            if operation in _delete_operation_spellings() or any(
+            # Both shapes, because both are real: `operation` reaches here as the raw string a model or a
+            # request sent, or as the enum member anything that validated it first left behind. Reading only
+            # `str(...)` matched the first and silently skipped the second - `str(FileOperationType.DELETE)`
+            # is `'FileOperationType.DELETE'` on 3.12, so a validated delete was assessed as a plain copy and
+            # allowed. Deriving the answer from the tool's own alias map is what keeps that from returning.
+            if is_destructive_operation((arguments or {}).get("operation")) or any(
                 w in t_lower or w in goal_lower for w in _DESTRUCTIVE_INTENT_WORDS
             ):
                 del_policy = DEFAULT_TOOL_POLICIES["system.delete_file"]

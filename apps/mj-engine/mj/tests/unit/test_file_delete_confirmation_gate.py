@@ -8,13 +8,21 @@ built that call. The reason to close it in the permission engine, and not only w
 prepared, is that every caller reaches it.
 """
 
+from typing import Any
+
 import pytest
 
 from mj.domain.enums import RiskLevel
 from mj.security.evaluator import PermissionEngine
 from mj.security.models import PermissionDecisionType, PermissionEvaluationInput
 from mj.security.risk import assess_tool_risk
-from mj.tools.system.files.models import OPERATION_ALIASES, FileOperationType
+from mj.tools.system.files.models import (
+    DELETE_OPERATION_SPELLINGS,
+    OPERATION_ALIASES,
+    FileOperationArgs,
+    FileOperationType,
+    is_destructive_operation,
+)
 
 
 def evaluate(tool: str, **arguments: object):
@@ -90,11 +98,96 @@ def test_every_spelling_the_tool_accepts_as_delete_needs_confirmation():
 
 def test_the_policy_layer_and_the_tool_agree_on_what_deletes():
     """The two must not drift apart again - that drift was the vulnerability."""
-    from mj.security.risk import _delete_operation_spellings
+    destructive_in_the_tool = frozenset(a for a, op in OPERATION_ALIASES.items() if op is FileOperationType.DELETE)
 
-    destructive_in_the_tool = {a for a, op in OPERATION_ALIASES.items() if op is FileOperationType.DELETE}
+    assert destructive_in_the_tool == DELETE_OPERATION_SPELLINGS
 
-    assert _delete_operation_spellings() == frozenset(destructive_in_the_tool)
+
+# ==========================================
+# Whichever shape `operation` arrives in
+# ==========================================
+#
+# `operation` reaches the policy as the raw string a model or a request sent, or as the enum member
+# anything that validated it first left behind. Both are real callers: the routes validate, the agent's
+# arguments do not yet. The check used to compare `str(operation)` against the spellings, which matches the
+# first and silently misses the second - `str(FileOperationType.DELETE)` is `'FileOperationType.DELETE'` on
+# Python 3.12 - so a validated delete was assessed as a plain copy and allowed.
+#
+# Every test above passes strings. That is how it survived: a check that can only see one shape is
+# confirmed by the tests that only use that shape.
+
+SOURCE = "C:/Users/me/Documents/report.pdf"
+
+
+def validated_operation(spelling: str, *, dump: str | None = None) -> Any:
+    """`operation` as a caller that validated it hands it over: the member, or a dumped payload."""
+    args = FileOperationArgs(operation=spelling, source=SOURCE)
+    return args.model_dump(**({"mode": dump} if dump else {}))["operation"] if dump else args.operation
+
+
+@pytest.mark.parametrize("spelling", sorted(DELETE_OPERATION_SPELLINGS))
+def test_a_validated_delete_is_destructive_too(spelling: str):
+    """The alias normalises the spelling to DELETE, and DELETE has to stay DELETE all the way here."""
+    decision = evaluate("system.file_operations", operation=validated_operation(spelling), source=SOURCE)
+
+    assert decision.decision == PermissionDecisionType.REQUIRE_CONFIRMATION, (
+        f"'{spelling}', already validated into the enum, deleted with no confirmation"
+    )
+    assert decision.risk_level == RiskLevel.HIGH
+
+
+@pytest.mark.parametrize("spelling", ["delete", "del", "remove", "rm", "erase", "hatao", "mitao", "khatam"])
+@pytest.mark.parametrize("shape", ["member", "model_dump", "model_dump_json"])
+def test_a_delete_is_destructive_however_the_operation_arrives(spelling: str, shape: str):
+    """All three shapes a caller can hold, checked against each other rather than against a fixed answer.
+
+    The old check passed the `member` and `model_dump` cases as harmless copies, which is why nothing was
+    red: it only ever saw the string shape in a test.
+    """
+    argument: Any = {"operation": spelling, "source": SOURCE}
+    if shape == "member":
+        argument["operation"] = validated_operation(spelling)
+    elif shape == "model_dump":
+        argument["operation"] = FileOperationArgs(operation=spelling, source=SOURCE).model_dump()["operation"]
+    else:
+        argument["operation"] = FileOperationArgs(operation=spelling, source=SOURCE).model_dump(mode="json")["operation"]
+
+    risk, _, policy = assess_tool_risk("system.file_operations", None, SOURCE, argument)
+
+    assert risk == RiskLevel.HIGH, f"'{spelling}' as {shape} was not treated as destructive"
+    assert policy is not None and policy.confirmation_required
+
+
+@pytest.mark.parametrize("shape", ["member", "model_dump", "model_dump_json"])
+@pytest.mark.parametrize("spelling", ["rename", "copy", "move"])
+def test_the_other_operations_are_not_escalated_by_having_been_validated(spelling: str, shape: str):
+    """The other half of the fix: reading the enum must not make everything look destructive.
+
+    A normalisation that matched on the wrong part of the enum member would pass the delete tests above and
+    hold up every rename over HTTP.
+    """
+    argument: Any = {"operation": spelling, "source": SOURCE}
+    if shape == "member":
+        argument["operation"] = validated_operation(spelling)
+    elif shape == "model_dump":
+        argument["operation"] = FileOperationArgs(operation=spelling, source=SOURCE).model_dump()["operation"]
+    else:
+        argument["operation"] = FileOperationArgs(operation=spelling, source=SOURCE).model_dump(mode="json")["operation"]
+
+    risk, _, _ = assess_tool_risk("system.file_operations", None, "C:/nowhere/not-a-real-file.txt", argument)
+
+    assert risk == RiskLevel.MEDIUM, f"'{spelling}' as {shape} was escalated to {risk}"
+
+
+def test_str_of_a_validated_operation_is_not_the_spelling_it_names():
+    """The fact the old check turned on, asserted so it cannot be quietly believed again.
+
+    Worth stating in its own test because a future edit to the enum - a `StrEnum` base, say - would change
+    this and remove the need for the fix without anyone deciding to remove it.
+    """
+    assert str(FileOperationType.DELETE) == "FileOperationType.DELETE"
+    assert is_destructive_operation(FileOperationType.DELETE)
+    assert not is_destructive_operation(FileOperationType.COPY)
 
 
 @pytest.mark.parametrize("phrase", ["confirm this setting", "give me the information", "keep the room warm"])
