@@ -11,6 +11,10 @@ import type {
   ConfirmationItem,
 } from "../types/api";
 
+/** What the app says when a reload of the conversation lands on a turn that was still streaming. */
+const RELOAD_CUT_ANSWER_SHORT =
+  "MJ's reply was cut short when the conversation was re-read from the engine. Send the question again for a full answer.";
+
 interface ChatState {
   messages: ChatMessage[];
   connectionStatus: ConnectionStatus;
@@ -83,9 +87,38 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return newMessage;
   },
 
-  loadMessages: (messages: ChatMessage[]) => {
-    set({ messages });
-  },
+  /**
+   * Takes the engine's own copy of the conversation, which is what the app re-reads whenever the
+   * engine appears or comes back.
+   *
+   * A turn that is still streaming is the one thing that copy cannot have: the engine writes a reply
+   * only once it has finished writing it (`ws.py:194-220`), so mid-answer its list holds the question
+   * and nothing else. Replacing the list with it used to throw the half-answer away and leave
+   * `isStreaming` set - the bubble gone, every later delta for that request landing on nothing and
+   * discarded, and the composer locked on a turn that could never finish.
+   *
+   * So the reload ends the turn instead of splitting from it: what the person had already read stays
+   * on screen, marked no longer streaming, and the flags agree with what is on screen again. A turn
+   * still waiting for its first token (`isLoading`, no bubble yet) is left alone - the reload says
+   * nothing about a turn that has not begun, and the engine is still working on it.
+   */
+  loadMessages: (messages: ChatMessage[]) =>
+    set((state) => {
+      const streamingId = state.isStreaming ? state.streamingMessageId : null;
+      if (streamingId === null) {
+        return { messages };
+      }
+      // The engine's finished answer is the better copy when it happens to carry the same id.
+      const carried = messages.some((m) => m.id === streamingId)
+        ? null
+        : state.messages.find((m) => m.id === streamingId) ?? null;
+      return {
+        messages: carried ? [...messages, { ...carried, isStreaming: false }] : messages,
+        isStreaming: false,
+        streamingMessageId: null,
+        lastError: RELOAD_CUT_ANSWER_SHORT,
+      };
+    }),
 
   startStreamingAssistantMessage: (id: string) => {
     const existing = get().messages.find((m) => m.id === id);

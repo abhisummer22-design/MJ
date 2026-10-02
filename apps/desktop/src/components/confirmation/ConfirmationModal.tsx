@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { ConfirmationItem } from "../../types/api";
 import { api, isNoLongerWaiting } from "../../services/api";
 import { useChatStore } from "../../state/chatStore";
@@ -8,34 +8,72 @@ interface ConfirmationModalProps {
   confirmations: ConfirmationItem[];
 }
 
+/** A failure, and the question it belongs to. */
+interface ActionError {
+  confirmationId: string;
+  message: string;
+}
+
+/**
+ * Which failure, if any, the dialog shows for the question on screen.
+ *
+ * A failure is about one answer the person gave, so it belongs to one question. Anything else on
+ * display - an offline engine reported against a folder creation, next to a delete-file question -
+ * is telling them about something they did not just do.
+ */
+export function errorForQuestion(error: ActionError | null, confirmationId: string | null): string | null {
+  return error !== null && error.confirmationId === confirmationId ? error.message : null;
+}
+
 export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmations }) => {
   const removeConfirmation = useChatStore((s) => s.removeConfirmation);
+  const addMessage = useChatStore((s) => s.addMessage);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-
-  if (!confirmations || confirmations.length === 0) {
-    return null;
-  }
+  const [actionError, setActionError] = useState<ActionError | null>(null);
 
   // Display the first pending confirmation in the queue
-  const current = confirmations[0];
+  const current = confirmations && confirmations.length > 0 ? confirmations[0] : null;
+  const currentId = current ? current.confirmation_id : null;
+
+  // A failure belongs to the question it happened on, and to no other. The next question arrives by
+  // rerender of this same component - when the engine resolves one, or the waiting list is re-read -
+  // so a person who lost the connection while approving a folder creation used to be told they were
+  // still offline once they reached a delete-file question. The keying above handles that; this puts
+  // the failure away as the question changes, so a queue that cycles back round to a question does
+  // not resurrect a complaint about an attempt on it that is long over.
+  useEffect(() => {
+    setActionError(null);
+  }, [currentId]);
 
   // A question the engine says is no longer waiting (it ran out of time, or was answered elsewhere) cannot be
   // answered any more. Keeping its window open would leave a dialog over the whole app that no button can close.
   const handleFailure = (err: unknown, fallback: string) => {
     if (isNoLongerWaiting(err)) {
-      removeConfirmation(current.confirmation_id);
+      const message = getErrorMessage(err, "That question can no longer be answered.");
+      removeConfirmation(currentId as string);
+      // The window is going, so this is the only place left to say why the answer the person just gave
+      // was not acted on. The engine sends a reason for exactly this case - it commits the expiry
+      // before raising the 400 so the mark sticks, with a note that the person is owed an explanation
+      // whatever the age of the question - and the app used to throw the reason away.
+      addMessage("system", message);
       return;
     }
-    setActionError(getErrorMessage(err, fallback));
+    setActionError({ confirmationId: currentId as string, message: getErrorMessage(err, fallback) });
   };
+
+  if (!current) {
+    return null;
+  }
+
+  // Only ever shown against the question that produced it.
+  const shownError = errorForQuestion(actionError, currentId);
 
   const handleApprove = async () => {
     try {
-      setSubmittingId(current.confirmation_id);
+      setSubmittingId(currentId);
       setActionError(null);
-      await api.approveConfirmation(current.confirmation_id);
-      removeConfirmation(current.confirmation_id);
+      await api.approveConfirmation(currentId as string);
+      removeConfirmation(currentId as string);
     } catch (err) {
       handleFailure(err, "Failed to approve action.");
     } finally {
@@ -45,10 +83,10 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
 
   const handleReject = async () => {
     try {
-      setSubmittingId(current.confirmation_id);
+      setSubmittingId(currentId);
       setActionError(null);
-      await api.rejectConfirmation(current.confirmation_id);
-      removeConfirmation(current.confirmation_id);
+      await api.rejectConfirmation(currentId as string);
+      removeConfirmation(currentId as string);
     } catch (err) {
       handleFailure(err, "Failed to reject action.");
     } finally {
@@ -107,7 +145,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ confirmati
             </div>
           )}
 
-          {actionError && <div className="confirmation-error">{actionError}</div>}
+          {shownError && <div className="confirmation-error">{shownError}</div>}
         </div>
 
         <div className="confirmation-actions">

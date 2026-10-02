@@ -12,6 +12,9 @@ import { getErrorMessage } from "../utils/errors";
 /** How long a message waits for the socket to come up before it is reported as not sent. */
 const SEND_WAIT_MS = 4000;
 
+/** What the app shows while the socket is away. */
+const LOST_CONNECTION_MESSAGE = "Lost connection to the engine. It is reconnecting.";
+
 export function useWebSocket() {
   const {
     addMessage,
@@ -49,6 +52,9 @@ export function useWebSocket() {
    * live turn's card and its completion wipes it. Only the run that owns the card may retire it.
    */
   const activeAgentRunIdRef = useRef<string | null>(null);
+
+  /** What the socket said about itself when it went away, so it can take that back when it returns. */
+  const lostConnectionErrorRef = useRef<string | null>(null);
 
   /**
    * Whether an agent event belongs to a run this card should show.
@@ -269,6 +275,18 @@ export function useWebSocket() {
   // every later message was silently discarded. Restarting the app was the only way out.
   useEffect(() => {
     const unsubscribeStatus = wsService.onStatusChange((status) => {
+      if (status === "CONNECTED") {
+        // The socket is back, so the complaint it made about itself is no longer true and would
+        // otherwise sit in the banner saying it is still reconnecting. Only its own, though: an
+        // error from a failed send or a refused /clear is not the socket's to clear, and the health
+        // poll no longer clears errors it did not cause either (useBackendStatus).
+        const mine = lostConnectionErrorRef.current;
+        if (mine !== null && useChatStore.getState().lastError === mine) {
+          lostConnectionErrorRef.current = null;
+          setError(null);
+        }
+        return;
+      }
       if (status !== "DISCONNECTED") {
         return;
       }
@@ -285,7 +303,8 @@ export function useWebSocket() {
       issuedRequestIdsRef.current.clear();
       setLoading(false);
       setActiveAgentTask(null);
-      setError("Lost connection to the engine. It is reconnecting.");
+      lostConnectionErrorRef.current = LOST_CONNECTION_MESSAGE;
+      setError(LOST_CONNECTION_MESSAGE);
     });
 
     return () => unsubscribeStatus();

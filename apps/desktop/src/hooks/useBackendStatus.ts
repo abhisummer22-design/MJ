@@ -2,7 +2,7 @@
  * Hook to manage and monitor backend engine health & status.
  */
 
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useRef } from "react";
 import { api } from "../services/api";
 import { initSessionAuth } from "../services/auth";
 import { useChatStore } from "../state/chatStore";
@@ -16,6 +16,23 @@ export function useBackendStatus(pollIntervalMs: number = 5000) {
   const setBackendInfo = useChatStore((s) => s.setBackendInfo);
   const setError = useChatStore((s) => s.setError);
 
+  /**
+   * The complaint this poll is responsible for, so it knows what it may take down.
+   *
+   * `lastError` is a single slot shared with the WebSocket's ERROR handler, a message that could
+   * not be sent and a refused `/clear`. This poll succeeds every five seconds, so ending its success
+   * path with `setError(null)` erased all of those within five seconds of appearing - an error would
+   * show and vanish with nothing having worked. Clearing is still right when the engine this poll
+   * complained about has come back, so it judges the slot rather than blindly overwriting it: only
+   * the message it wrote itself, still in the slot, is taken down.
+   */
+  const ownErrorRef = useRef<string | null>(null);
+
+  const raiseError = (message: string) => {
+    ownErrorRef.current = message;
+    setError(message);
+  };
+
   const checkStatus = useCallback(async () => {
     try {
       await initSessionAuth();
@@ -23,7 +40,7 @@ export function useBackendStatus(pollIntervalMs: number = 5000) {
       const health = await api.getHealth();
       if (health.status !== "ok") {
         setConnectionStatus("ERROR");
-        setError(`Unhealthy backend status: ${health.status}`);
+        raiseError(`Unhealthy backend status: ${health.status}`);
         return;
       }
 
@@ -31,10 +48,16 @@ export function useBackendStatus(pollIntervalMs: number = 5000) {
       const status = await api.getStatus();
       setBackendInfo(status);
       setConnectionStatus("CONNECTED");
-      setError(null);
+      // Read from the store rather than from the subscribed `lastError`: this closure is not rebuilt
+      // when the slot changes, so the value it closed over can be several errors out of date.
+      const mine = ownErrorRef.current;
+      if (mine !== null && useChatStore.getState().lastError === mine) {
+        ownErrorRef.current = null;
+        setError(null);
+      }
     } catch (err: unknown) {
       setConnectionStatus("DISCONNECTED");
-      setError(getErrorMessage(err, "Cannot connect to MJ Engine backend."));
+      raiseError(getErrorMessage(err, "Cannot connect to MJ Engine backend."));
     }
   }, [setConnectionStatus, setBackendInfo, setError]);
 

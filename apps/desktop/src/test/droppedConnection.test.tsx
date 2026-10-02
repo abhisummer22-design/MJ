@@ -153,3 +153,60 @@ describe("a dropped connection releases the UI", () => {
     expect(useChatStore.getState().isStreaming).toBe(true);
   });
 });
+
+/**
+ * The socket's complaint about itself has to be taken back when the socket returns.
+ *
+ * Nothing else can clear it: the health poll used to wipe every error in the shared slot on its way
+ * past, and having stopped doing that, a banner left saying the app is still reconnecting would sit
+ * there saying something untrue after the socket was back.
+ */
+describe("the socket's own complaint, and only that one", () => {
+  beforeEach(() => {
+    handlers.clear();
+    statusHandlers.clear();
+    sendUserInput.mockReset();
+    sendUserInput.mockReturnValue(MINE);
+    useChatStore.getState().clearMessages();
+    useChatStore.setState({
+      isStreaming: false,
+      isLoading: false,
+      activeAgentTask: null,
+      lastError: null,
+      connectionStatus: "CONNECTED",
+    } as never);
+  });
+
+  async function startTurn() {
+    const { result } = renderHook(() => useWebSocket());
+    await act(async () => {
+      result.current.sendStreamingMessage("review the whole project");
+    });
+    emit({ type: "RESPONSE_START", request_id: MINE });
+    emit({ type: "TEXT_DELTA", request_id: MINE, content: "Starting the review" });
+  }
+
+  it("is taken down when the socket comes back", async () => {
+    await startTurn();
+    emitStatus("DISCONNECTED");
+    expect(useChatStore.getState().lastError).toMatch(/lost connection/i);
+
+    emitStatus("CONNECTED");
+
+    expect(useChatStore.getState().lastError).toBeNull();
+  });
+
+  it("does not take down an error something else reported while it was away", async () => {
+    await startTurn();
+    emitStatus("DISCONNECTED");
+
+    // What App writes when the engine refuses to clear the conversation (App.tsx:97).
+    act(() => {
+      useChatStore.getState().setError("Unable to clear chat history.");
+    });
+
+    emitStatus("CONNECTED");
+
+    expect(useChatStore.getState().lastError).toBe("Unable to clear chat history.");
+  });
+});
