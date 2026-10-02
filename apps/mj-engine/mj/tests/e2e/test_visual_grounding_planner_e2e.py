@@ -1,5 +1,6 @@
 """Production E2E tests for Phase 2.18 Visual Grounding & Agentic Planning against real Chromium."""
 
+import os
 import socket
 import threading
 from http.server import HTTPServer, SimpleHTTPRequestHandler
@@ -89,6 +90,14 @@ def local_server():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.environ.get("MJ_RUN_REAL_BROWSER_E2E") != "1",
+    reason=(
+        "Launches a real Chromium via Playwright. Off by default so the suite cannot open windows on "
+        "the machine it runs on - which is exactly what this used to do. Set MJ_RUN_REAL_BROWSER_E2E=1 "
+        "to run it deliberately."
+    ),
+)
 async def test_real_chromium_visual_grounding_and_interaction(local_server):
     """E2E Test: Real Playwright Chromium DOM observation, grounding, typing, and clicking."""
     manager = BrowserSessionManager()

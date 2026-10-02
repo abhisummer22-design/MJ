@@ -1,5 +1,7 @@
 """Integration tests for Phase 2.16 Browser Session Manager wiring and REST API."""
 
+from unittest.mock import patch
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -107,6 +109,20 @@ class MockIntegrationBrowserProvider(BaseBrowserProvider):
 # ==========================================
 
 
+@pytest.fixture
+def fake_browser_for_the_route():
+    """Give the REST route a browser built on this file's mock instead of the real one.
+
+    `mj.api.routes.web._browser_service` is constructed at import with the real Playwright provider,
+    so the guard that keeps the suite from opening real windows would otherwise refuse every request
+    this file's API tests make. Reached through the same injection the service supports normally.
+    """
+    provider = MockIntegrationBrowserProvider()
+    service = BrowserService(provider=provider, session_manager=BrowserSessionManager(provider=provider))
+    with patch("mj.api.routes.web._browser_service", service):
+        yield
+
+
 def test_browser_session_tool_registered_in_default_registry():
     """BrowserSessionTool is registered in default tool registry."""
     registry = get_default_tool_registry()
@@ -188,8 +204,13 @@ def test_rest_api_browser_status(client: TestClient):
     assert data["status"] == "ready"
 
 
-def test_rest_api_browser_session_lifecycle(client: TestClient):
-    """POST /web/browser/session and GET /web/browser/session/{id} manage session via API."""
+def test_rest_api_browser_session_lifecycle(client: TestClient, fake_browser_for_the_route: None):
+    """POST /web/browser/session and GET /web/browser/session/{id} manage session via API.
+
+    The route holds its own BrowserService built on the real provider, which now refuses to start a
+    session while APP_ENV=test - that is the guard that stopped the suite from opening real Chrome
+    windows. This test is about the API's shape, so it gets the mock provider this file already has.
+    """
     # 1. Start or get session (mocked in background or fast run)
     response = client.post(
         "/web/browser/session",

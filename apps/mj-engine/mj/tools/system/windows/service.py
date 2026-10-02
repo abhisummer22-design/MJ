@@ -3,6 +3,7 @@
 import asyncio
 from typing import Any
 
+from mj.core.config import get_settings
 from mj.core.logging import get_logger
 from mj.tools.system.windows.errors import (
     AmbiguousWindowTargetError,
@@ -28,6 +29,10 @@ from mj.tools.system.windows.verifier import WindowsWindowVerifier
 logger = get_logger("mj.tools.system.windows.service")
 
 
+_READ_ONLY_ACTIONS = frozenset({"list"})
+"""Window actions that observe rather than act. These stay available while APP_ENV=test."""
+
+
 class WindowsWindowService:
     """Coordinates window discovery, validation, native execution, and state verification."""
 
@@ -37,6 +42,11 @@ class WindowsWindowService:
         verifier: WindowsWindowVerifier | None = None,
     ) -> None:
         self.provider = provider or WindowsWindowProvider()
+        # True only when nothing was injected, i.e. this is bound to the real desktop. Tests inject a
+        # fake provider, and a service holding a fake cannot move a real window - so there is nothing
+        # to protect, and keying the guard on this rather than on APP_ENV alone means it does not have
+        # to be switched off for them.
+        self._reaches_the_real_desktop = provider is None
         self.verifier = verifier or WindowsWindowVerifier(self.provider)
 
     async def list_windows(self, visible_only: bool = True) -> list[WindowInfo]:
@@ -65,6 +75,31 @@ class WindowsWindowService:
             application_name=application_name,
         )
 
+    async def _ensure_a_real_desktop_is_allowed(self, action: str | None = None) -> None:
+        """The guard, narrowed to the two cases it exists for.
+
+        Only a service bound to the real desktop needs protecting, and only an action that moves
+        something needs protecting it from. `list` only reads the window list, so it is left alone -
+        blocking it would refuse a harmless request and break the API's own read endpoints for no
+        reason.
+        """
+        if self._reaches_the_real_desktop and str(action or "").lower() not in _READ_ONLY_ACTIONS:
+            await self._ensure_not_blocking_the_real_desktop()
+
+    @staticmethod
+    async def _ensure_not_blocking_the_real_desktop() -> None:
+        """Refuse to move, resize, close or focus a real window while the tests are running.
+
+        The power and radio backends refuse outright under APP_ENV=test, because a test that reaches
+        them by mistake would shut down or disconnect the machine running the suite. This is the same
+        hazard: window control moves, closes and reorders whatever is on the developer's actual
+        desktop. It was unguarded, and running the suite was enough to close and reopen windows
+        unbidden. Reading is unaffected - list_windows, get_active_window and find_window only look,
+        and tests legitimately need them.
+        """
+        if get_settings().APP_ENV == "test":
+            raise WindowOperationFailedError("Window control is switched off in the test environment.")
+
     async def execute_action(
         self,
         action: str | WindowAction = WindowAction.FOCUS,
@@ -85,7 +120,10 @@ class WindowsWindowService:
         dry_run: bool = False,
     ) -> WindowControlResultData:
         """Execute structured window manipulation action within bounded timeout."""
-        action_enum = WindowAction(action.value if hasattr(action, "value") else str(action).lower())
+        await self._ensure_a_real_desktop_is_allowed(action_enum_value := (
+            action.value if hasattr(action, "value") else str(action).lower()
+        ))
+        action_enum = WindowAction(action_enum_value)
         target_handle = handle if handle is not None else hwnd
 
         try:

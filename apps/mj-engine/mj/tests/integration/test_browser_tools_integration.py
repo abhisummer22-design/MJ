@@ -1,5 +1,7 @@
 """Integration tests for Phase 2.17 Browser Tools (Tool Registry, REST API, Multi-Step Flows)."""
 
+from unittest.mock import patch
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -145,7 +147,24 @@ def test_rest_api_browser_status(client: TestClient):
     assert data["browser"] == "chromium"
 
 
-def test_rest_api_browser_action_open(client: TestClient):
+@pytest.fixture
+def fake_browser_for_the_route():
+    """Hand the REST route a browser built on this file's mock rather than the real one.
+
+    `mj.api.routes.web._browser_service` is built at import with the real Playwright provider, so the
+    guard that keeps the suite off the developer's desktop would refuse every request here. Injected
+    the same way the service supports normally.
+    """
+    provider = MockUnitBrowserProvider()
+    service = BrowserService(provider=provider, session_manager=BrowserSessionManager(provider=provider))
+    with patch("mj.api.routes.web._browser_service", service):
+        yield
+
+
+def test_rest_api_browser_action_open(client: TestClient, fake_browser_for_the_route: None):
+    """The REST route holds its own BrowserService on the real provider, which refuses to launch
+    anything while APP_ENV=test - the guard that stopped the suite opening real Chrome windows. This
+    test is about the API's response shape, so it gets a mock browser like the rest of this file."""
     payload = {
         "action": "open",
         "session_id": "api_test_sess",
