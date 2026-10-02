@@ -321,6 +321,30 @@ class RecoveryEngine:
             )
 
             # 7. Execute Strategy
+            # Self-healing runs a tool again, and that execution belongs to the same user request, so
+            # it draws from the same budget the agent loop draws from. Without this, a request could
+            # run AGENT_MAX_ITERATIONS steps and each of them several times over, which is what made a
+            # stuck turn feel unstoppable.
+            exec_context = rec_context.exec_context
+            if exec_context is not None and not exec_context.claim_tool_execution():
+                await emit_recovery_event(
+                    "RECOVERY_ABORTED",
+                    {
+                        "recovery_id": recovery_id,
+                        "attempt": attempt,
+                        "reason": f"Tool execution budget of {exec_context.max_tool_executions} exhausted.",
+                    },
+                )
+                return EvaluatedResult(
+                    outcome=EvaluationOutcome.FAILED,
+                    verified=False,
+                    summary=(
+                        f"Stopped after {exec_context.max_tool_executions} tool actions. "
+                        "This request was going in circles."
+                    ),
+                    user_action_required=False,
+                )
+
             recovery_result = await strategy.recover(rec_context)
 
             # Record Attempt Record in History

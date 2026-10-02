@@ -1,6 +1,8 @@
 """Application configuration and settings management using Pydantic Settings."""
 
+import tempfile
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -219,6 +221,24 @@ class Settings(BaseSettings):
         """Enforce in-memory database isolation when running in test environment."""
         if self.APP_ENV == "test" and self.DATABASE_URL == "sqlite+aiosqlite:///./data/mj.db":
             self.DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+        return self
+
+    @model_validator(mode="after")
+    def isolate_test_session_log(self) -> "Settings":
+        """Keep the test suite out of the live session log.
+
+        `SESSION_LOG_PATH` defaults to a path relative to the working directory, and the engine is
+        normally started from the repository root - which is also how CI invokes pytest. So every
+        test run appended to the real `logs/session.log` of the machine. That file reached 828 MB of
+        fixture traffic ("persisted-session", "confirm-session"), and it did not merely waste space:
+        it destroyed the evidence of a live incident, because a runaway turn's log entries were
+        overwritten by the next test run before anyone looked.
+
+        Redirected rather than disabled, so tests that assert on logged activity keep working. Only
+        the default is redirected - a test or a caller that asks for a specific path gets it.
+        """
+        if self.APP_ENV == "test" and self.SESSION_LOG_PATH == "logs/session.log":
+            self.SESSION_LOG_PATH = str(Path(tempfile.gettempdir()) / "mj-test-session.log")
         return self
 
     @model_validator(mode="after")

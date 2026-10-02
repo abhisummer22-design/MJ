@@ -37,3 +37,30 @@ class ExecutionContext(BaseModel):
     overwrite_authorized: bool = Field(default=False, description="Whether overwrite of existing destination is authorized by user confirmation")
     timestamp: datetime = Field(default_factory=utc_now, description="Execution start timestamp")
 
+    tool_executions: int = Field(
+        default=0,
+        description="Tools actually executed for this request so far, including re-executions by self-healing",
+    )
+    max_tool_executions: int = Field(
+        default=25,
+        ge=1,
+        description=(
+            "Hard cap on tool executions for one request. `AGENT_MAX_ITERATIONS` does not bound this: it counts "
+            "planned steps, while a failed step can additionally be re-executed up to AGENT_MAX_RECOVERY_LOOPS "
+            "times by self-healing, none of which increments it. So the documented bound of 10 iterations "
+            "permitted up to 40 tool executions - which reads to a user as an unstoppable run."
+        ),
+    )
+
+    def claim_tool_execution(self) -> bool:
+        """Reserve one tool execution for this request. False when the request is out of budget.
+
+        Counted at the point of execution rather than derived from iteration counts, so every path that
+        can run a tool - the agent loop, and every self-healing strategy that re-executes a failed step -
+        draws from the same budget.
+        """
+        if self.tool_executions >= self.max_tool_executions:
+            return False
+        self.tool_executions += 1
+        return True
+

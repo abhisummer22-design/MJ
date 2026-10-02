@@ -281,6 +281,30 @@ class AgentLoop:
 
             # 2. Execute Step via ActionOrchestrator
             if perm_decision:
+                # The iteration bound above counts planned steps, not tools run. Self-healing can
+                # re-execute a failed step several times without incrementing it, so the real number
+                # of tools a request can run is larger than `max_iterations` suggests. Counted here,
+                # at the one place both paths pass through, so the budget covers all of them.
+                if context is not None and not context.claim_tool_execution():
+                    state.status = AgentStatus.ABORTED
+                    await emit_agent_event(
+                        "AGENT_ABORTED",
+                        {
+                            "agent_run_id": state.agent_run_id,
+                            "task_id": task.task_id,
+                            "step_id": step.step_id,
+                            "reason": f"Tool execution budget of {context.max_tool_executions} exhausted.",
+                        },
+                    )
+                    return AgentResult(
+                        status=AgentStatus.ABORTED,
+                        task_id=task.task_id,
+                        summary=(
+                            f"Stopped after {context.max_tool_executions} tool actions. "
+                            "This request was going in circles."
+                        ),
+                        error="TOOL_EXECUTION_BUDGET_EXHAUSTED",
+                    )
                 await self.orchestrator.execute_step(
                     step=step,
                     permission_decision=perm_decision,
