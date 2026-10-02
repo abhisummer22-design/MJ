@@ -2075,6 +2075,7 @@ dependencies = [
 name = "mj-desktop"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "tauri",
