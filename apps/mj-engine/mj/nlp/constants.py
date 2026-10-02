@@ -243,6 +243,7 @@ CONVERSATIONAL_PHRASES = {
     "hello",
     "hi",
     "hey",
+    "hlw",
     "namaste",
     "namaskar",
     "good morning",

@@ -63,12 +63,28 @@ from mj.working_context import WorkingContextManager
 
 # "S", "a", "h", "df", "sdf", "asd", "hlw", "HLE", "ssss" and "hhl" - everything MJ answered with
 # "please write a full sentence", and then, for "df", opened Notepad anyway.
-LIVE_SESSION_NOISE = ["S", "a", "h", "df", "sdf", "asd", "hlw", "HLE", "ssss", "hhl"]
+#
+# "hlw" has been moved out: it is a greeting, not noise. The lecture said so at the time - it listed
+# "hlw" beside "sdf" and "df" - but `mj/memory/policy.py` has always treated it as casual chat, and
+# someone typing it three times was told three times they had not made a request. It stays listed here
+# because the history matters, but it is no longer asserted to be refused.
+LIVE_SESSION_NOISE = ["S", "a", "h", "df", "sdf", "asd", "HLE", "ssss", "hhl"]
 
 
 @pytest.mark.parametrize("text", LIVE_SESSION_NOISE)
 def test_the_strings_from_the_live_session_are_not_requests(text: str):
     assert is_meaningful_request(text) is False
+
+
+@pytest.mark.parametrize("text", ["hlw", "HLW", "hlw "])
+def test_a_bare_hlw_is_a_greeting_and_not_nonsense(text: str):
+    """The live session listed "hlw" beside "sdf" and "df". It is not the same thing.
+
+    `mj/memory/policy.py` has always treated it as casual chat. This guard refused it anyway, because
+    it reads its own vocabulary - and "hlw" was not in it. A greeting answered with "I did not catch
+    a request in that" three times in a row is the bug this pins.
+    """
+    assert is_meaningful_request(text.strip()) is True
 
 
 @pytest.mark.parametrize("text", LIVE_SESSION_NOISE)
@@ -93,7 +109,10 @@ async def test_a_meaningless_message_never_reaches_the_model_turn(text: str):
     assert harness.tasks == []
 
 
-@pytest.mark.parametrize("text", ["df", "sdf", "asd", "hlw", "HLE", "hhl", "ssss"])
+# "hlw" was in this list and was wrong: it is a Hinglish greeting, and `mj/memory/policy.py`
+# already treats it as one in CASUAL_CHAT_PATTERNS. Someone typing it three times was told three
+# times that they had not made a request. The two modules contradicted each other.
+@pytest.mark.parametrize("text", ["df", "sdf", "asd", "HLE", "hhl", "ssss"])
 @pytest.mark.asyncio
 async def test_a_meaningless_message_never_plans_a_task(text: str):
     """The agent path plans nothing, and the one registered tool does not run."""
@@ -143,9 +162,14 @@ def test_a_typo_of_a_known_word_is_a_miss_and_not_a_guess():
     if a fuzzy match were added to "rescue" these, every one of them would start reaching a tool.
     """
     for typo, intended in [("cm", "cmd"), ("chm", "cmd"), ("ro", "rok"), ("kaa", "kam"),
-                           ("nai", "nahi"), ("yse", "yes"), ("noo", "no"), ("hlw", "how")]:
+                           ("nai", "nahi"), ("yse", "yes"), ("noo", "no")]:
         assert is_meaningful_request(intended) is True, intended
         assert is_meaningful_request(typo) is False, typo
+
+    # "hlw" used to be asserted here as a near miss for "how". It is not: it is a greeting, and a
+    # bare "hlw" with no sentence is someone saying hello. Refusing it was the bug, not the intent.
+    assert is_meaningful_request("hlw") is True
+    assert is_meaningful_request("how") is True
 
 
 def test_punctuation_alone_is_left_to_the_model():

@@ -63,6 +63,31 @@ describe("TaskProgress", () => {
     expect(screen.getByText("Working on it")).toBeDefined();
     expect(screen.queryByText(/step .* of/)).toBeNull();
   });
+
+  // The card is only cleared when a terminal event arrives, and some paths never send one - a turn
+  // stopped for confirmation, for instance. The card then outlives the work. It used to render those
+  // as "Working on it", while the state panel beside it said there was no active task: one honest
+  // indicator and one lying, about the same run.
+  it.each(["AGENT_COMPLETED", "AGENT_ABORTED", "AGENT_FAILED", "AGENT_CANCELLED"])(
+    "renders nothing for a run that ended with %s",
+    (status) => {
+      useChatStore.setState({ activeAgentTask: { taskId: "t1", status, description: "fetching the page" } });
+
+      render(<TaskProgress />);
+
+      expect(screen.queryByText("Working on it")).toBeNull();
+      expect(screen.queryByText("fetching the page")).toBeNull();
+    },
+  );
+
+  it("still shows progress for a run that is genuinely going", () => {
+    useChatStore.setState({ activeAgentTask: { taskId: "t1", status: "TOOL_STARTED", toolName: "browser.open" } });
+
+    render(<TaskProgress />);
+
+    expect(screen.getByText("Running")).toBeDefined();
+    expect(screen.getByText(/browser\.open/)).toBeDefined();
+  });
 });
 
 describe("MemoryPanel", () => {

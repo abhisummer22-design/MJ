@@ -9,15 +9,30 @@ const PHASE_LABELS: Record<string, string> = {
   AGENT_STEP_COMPLETED: "Step done",
 };
 
+const TERMINAL_STATUSES = new Set([
+  "AGENT_COMPLETED",
+  "AGENT_ABORTED",
+  "AGENT_FAILED",
+  "AGENT_CANCELLED",
+  "COMPLETED",
+]);
+
 /**
  * Shows what MJ is doing right now, step by step.
  *
  * The engine has been emitting these events all along and the store has been keeping
  * them - nothing rendered them, so a multi-step task looked identical to a hung one.
+ *
+ * A run that has ended renders nothing here. The card is only cleared when a terminal event arrives,
+ * and some paths - a turn stopped for confirmation, for instance - never send one, so the card can
+ * outlive the work. It used to render those as "Working on it", which contradicted the state panel
+ * beside it saying there was no active task. There is no progress to report about a finished run, and
+ * the outcome is already in the transcript.
  */
 export const TaskProgress: React.FC = () => {
   const task = useChatStore((s) => s.activeAgentTask);
   if (!task) return null;
+  if (TERMINAL_STATUSES.has(String(task.status))) return null;
 
   const total = task.totalSteps ?? 0;
   // completedSteps counts finished steps, so the one running is the next one along.
