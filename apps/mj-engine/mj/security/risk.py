@@ -623,6 +623,25 @@ ESCALATED_POLICIES: Final[dict[str, ToolPolicy]] = {
         description="Turn Wi-Fi or Bluetooth off (Confirmation Required)",
         policy_id="sys_radio_off_policy",
     ),
+    # A copy, a move and a rename of one named file stay unprompted, because that is ordinary work.
+    #
+    # What is rated here is the source being a folder or a whole location, where the operation
+    # reaches every file under it - and for `move` and `rename` that is as hard to undo as a delete,
+    # since where the tree came from is the only record of it. HIGH rather than MEDIUM for the same
+    # reason `power_off` is: the rating is about what the call will do to the disk, and the spelling
+    # that reads least harmfully (`copy`) is spelled differently, not safer. So a user running
+    # `deny_destructive_actions` refuses this too, which is what naming it HIGH is for.
+    "file_bulk_source": ToolPolicy(
+        tool_name="system.file_operations",
+        risk_level=RiskLevel.HIGH,
+        side_effect=SideEffectType.IRREVERSIBLE_SIDE_EFFECT,
+        confirmation_required=True,
+        description=(
+            "Copy, move or rename a whole folder or location rather than one named file "
+            "(Confirmation Required)"
+        ),
+        policy_id="sys_file_bulk_source_policy",
+    ),
 }
 """Policies a tool moves to when what it is asked to do is more serious than the tool's usual work."""
 
@@ -683,6 +702,16 @@ def assess_tool_risk(
             if any(w in t_lower or w in goal_lower for w in ("overwrite", "force", "replace", "over write")):
                 over_policy = DEFAULT_TOOL_POLICIES["system.file_overwrite"]
                 return over_policy.risk_level, over_policy.side_effect, over_policy
+
+            # And a copy, move or rename whose source is a folder or a whole location rather than one
+            # named file. Asked after the two above, not instead of them: a delete and an overwrite
+            # decide for themselves, and this one is only ever about how much of the disk the source
+            # stands for. `mj.tools.system.files.breadth` says how that is judged and why.
+            from mj.tools.system.files.breadth import file_source_is_bulk
+
+            if file_source_is_bulk(arguments):
+                bulk_policy = ESCALATED_POLICIES["file_bulk_source"]
+                return bulk_policy.risk_level, bulk_policy.side_effect, bulk_policy
 
         # One power tool and one radio tool cover both harmless and disruptive actions, so the action decides.
         # Both checks lean towards asking: an action they do not recognise counts as the disruptive one.

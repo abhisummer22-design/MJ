@@ -80,6 +80,17 @@ def is_destructive_operation(value: Any) -> bool:
     return bool(operation_spellings(value) & DELETE_OPERATION_SPELLINGS)
 
 
+SOURCE_ARGUMENT_KEYS: tuple[str, ...] = ("source", "src", "target", "path", "file")
+"""Every spelling `source` accepts, in the order the first of them wins.
+
+Named because the security layer has to read the same one, and kept its own shorter list for a while:
+the model validator reached `target`, `path` and `file`, while a permission check that only knew
+`source` and `src` read nothing at all out of `{"target": "C:\\Users"}` and treated a call aimed at a
+whole user profile as one that had not named a source. A list the two halves do not share is a list
+that will disagree about where the source is.
+"""
+
+
 class FileOperationStatus(str, Enum):
     """Status of a controlled file operation execution."""
 
@@ -138,7 +149,9 @@ class FileOperationArgs(BaseModel):
 
 
         # 2. Normalize source aliases
-        src_val = data.get("source") or data.get("src") or data.get("target") or data.get("path") or data.get("file")
+        # `or`-chain semantics kept exactly: the first key with a value that is not empty, falsy or
+        # None wins, and a non-string winner is left alone so the validation error names it.
+        src_val = next((data[key] for key in SOURCE_ARGUMENT_KEYS if data.get(key)), None)
         if isinstance(src_val, str):
             data["source"] = src_val.strip()
 
