@@ -407,6 +407,249 @@ async def test_a_filename_containing_an_application_alias_does_not_launch_it(tex
         assert not launched, f"{text!r} launched {launched} instead of opening the file"
 
 
+# ==========================================
+# A space is a character a filename is built from
+# ==========================================
+#
+# `test_a_filename_containing_an_application_alias_does_not_launch_it` above covers the hyphen and
+# dot shapes, and it is green, and every filename in it is joined by a character the extractor's file
+# pattern and the whole-word test both agree is a separator. A space is not one of those characters,
+# and a space is what most filenames contain: "word 2024.docx", "my word document.docx",
+# "terminal settings.json". Nothing in that first test could have failed for those, which is why the
+# defect survived it - the test covered a plausible shape and not the shape users type.
+#
+# Both existing vetoes miss a spaced filename, and for different reasons. `EntityExtractor._FILE_RE`
+# cannot match across a space, so `open word 2024.docx` yields the entity `2024.docx` and the
+# containment test compares "word" against "2024.docx" and fails. `_delimits_a_word` reads the same
+# space as the prose boundary it is, and says yes, "word" is a word of its own. Either one alone
+# would have caught it; together, between them, they both vouch for the launch.
+
+
+def acts_on_an_application(ran: list[Task]) -> list[tuple[str, str]]:
+    """Every (tool, argument) with which this turn would launch or close a program."""
+    acting: list[tuple[str, str]] = []
+    for task in ran:
+        for step in task.steps:
+            call = step.tool_call
+            if call is None:
+                continue
+            if call.tool_name == "system.open_application":
+                acting.append((call.tool_name, str(call.arguments.get("application", ""))))
+            elif call.tool_name == "system.window_control" and call.arguments.get("action") == "close":
+                acting.append((call.tool_name, str(call.arguments.get("target", ""))))
+    return acting
+
+
+async def acts_on(text: str) -> list[tuple[str, str]]:
+    controller, ran = controller_that_records()
+    await controller.handle_user_request(user_input=text, session_id=f"sp-{abs(hash(text))}")
+    return acts_on_an_application(ran)
+
+
+SPACED_FILENAMES_THAT_MUST_NOT_LAUNCH = [
+    # One space, which is the shape the previous section could not have caught.
+    "open word 2024.docx",
+    "open excel 2024.xlsx",
+    "open terminal 3.log",
+    "open chrome 4.md",
+    "open notepad 2.txt",
+    "open cmd output.txt",
+    "open spotify playlist.m3u",
+    # Several spaces.
+    "open my word document.docx",
+    "open the excel 2024 report.xlsx",
+    "open word processing notes.txt",
+    # Every launch verb, not just "open".
+    "launch word 2024.docx",
+    "start excel 2024.xlsx",
+    "run notepad 2.txt",
+    # Trailing politeness and sentence punctuation around the filename.
+    "open word 2024.docx please",
+    "open word 2024.docx?",
+    # --- not enumerated in the reported defect; found by probing the shape rather than the list ---
+    # The alias sits in the MIDDLE of the name rather than in front of it.
+    "open 2024 word.docx",
+    # Two words between the alias and the extension.
+    "open excel 2024 sales.xlsx",
+    # A tab, and a non-breaking space: "a space" is not only U+0020.
+    "open word\t2024.docx",
+    "open word\u00a02024.docx",
+    # Clause and sentence punctuation after the filename.
+    "open excel 2024.xlsx, then close it",
+    # A second application named after the filename, which must not save the first one.
+    "close word 2024.docx and also excel",
+    # A folder named after the filename.
+    "open word 2024.docx in Downloads",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", SPACED_FILENAMES_THAT_MUST_NOT_LAUNCH)
+async def test_a_filename_containing_a_space_does_not_launch_the_application_in_it(text: str):
+    acted = await acts_on(text)
+
+    assert not acted, f"{text!r} names a file, and it launched or closed {acted} instead"
+
+
+SPACED_FILENAMES_THAT_MUST_NOT_CLOSE = [
+    "close terminal 3.log",
+    "quit word 4.docx",
+    "exit chrome 5.md",
+    "close notepad notes.txt",
+    "close excel sheet.xlsx",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", SPACED_FILENAMES_THAT_MUST_NOT_CLOSE)
+async def test_a_filename_containing_a_space_does_not_close_the_application_in_it(text: str):
+    """The same filename, in the direction that loses unsaved work.
+
+    A launch that was not asked for is an annoyance. A *close* that was not asked for is the user's
+    unsaved document, and this is the direction that has to hold: the close cascade asks the same
+    question as the launch cascade and used the same two vetoes, so a fix that only reached the launch
+    side would leave the worse half of the defect live.
+    """
+    acted = await acts_on(text)
+
+    assert not acted, f"{text!r} names a file, and it closed {acted} instead"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected_app"),
+    [
+        # A multi-word alias is still an alias.
+        ("open Microsoft Word", "Word"),
+        # Whitespace the user actually types, all of which used to be indistinguishable from prose
+        # once the file entity was only the trailing token.
+        ("open  word", "Word"),
+        ("open\tword", "Word"),
+        ("open\nword", "Word"),
+        ("open chrome", "Chrome"),
+    ],
+)
+async def test_a_launch_command_is_not_read_as_a_filename_because_of_whitespace(text: str, expected_app: str):
+    tool, args = await route(text)
+
+    assert tool == "system.open_application", f"{text!r} stopped launching: got {tool!r}"
+    assert args == {"application": expected_app}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected_app"),
+    [
+        # No extension anywhere in the sentence, so there is no evidence of a filename in it and
+        # nothing to weigh against the launch. Decided deliberately rather than left unmeasured:
+        # "open terminal settings" opens the Terminal, because a rule that refused it would have to
+        # invent evidence out of the *number of words after the alias*, which is a guess about the
+        # user's vocabulary - and "word ko open karo", which must launch, has words after the alias.
+        ("open terminal settings", "Terminal"),
+        ("open my word document", "Word"),
+    ],
+)
+async def test_a_spaced_phrase_with_no_extension_is_still_a_command(text: str, expected_app: str):
+    """Pinned as it behaves, because the alternative is a worse guess.
+
+    These are the shapes the fix cannot separate, and it is worth saying why out loud: with no
+    extension in the sentence there is nothing in the text that distinguishes a filename from a
+    phrase. The rule added here reads position relative to an extension, and there is no extension.
+    A rule that also refused these would have to count words or classify them, which is a vocabulary
+    of everything a filename may be called - the stoplist this fix exists to avoid - and it would
+    have to refuse "word ko open karo" as well, which is a launch. `open word 2` is the same case:
+    no dot, so no extension, so it opens Word.
+    """
+    tool, args = await route(text)
+
+    assert tool == "system.open_application", f"{text!r} stopped launching: got {tool!r}"
+    assert args == {"application": expected_app}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected_tool"),
+    [
+        # The name stops at the sentence, so the file in the second sentence is not this one's.
+        ("open word. then open notes.txt", "system.open_application"),
+        # ...or at the clause, so "open word, then 2024.docx" is two requests and the first one is a
+        # launch. Bounded deliberately: a clause delimiter between an alias and an extension means the
+        # user has said something else in between.
+        ("open word, then 2024.docx", "system.open_application"),
+    ],
+)
+async def test_a_boundary_between_the_alias_and_the_extension_keeps_the_launch(text: str, expected_tool: str):
+    tool, _args = await route(text)
+
+    assert tool == expected_tool, f"{text!r} was read as one long filename: got {tool!r}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("spaced", "dot_adjacent"),
+    [
+        ("open word 2024.docx", "open word.docx"),
+        ("open my word document.docx", "open worddocument.docx"),
+        ("open notepad 2.txt", "open notepad.2.txt"),
+        ("close excel sheet.xlsx", "close excelsheet.xlsx"),
+    ],
+)
+async def test_a_spaced_filename_is_handled_exactly_as_a_dot_adjacent_one(spaced: str, dot_adjacent: str):
+    """The equivalence the fix is claiming, pinned rather than assumed.
+
+    A spaced filename now ends up wherever a hyphen- or dot-joined filename has always ended up, and
+    that is exactly the point: the two shapes of the same filename must not be handled differently,
+    because "different" meant one of them launched Word.
+
+    What that destination is, though, is not "the file opens". Measured on this machine, `open word.docx`
+    and `open notes.txt` - which were already refused before this fix - end in the degraded canned
+    "I could not do that - I could not work out which action you wanted, and nothing was changed", and
+    so do the spaced forms now. MJ cannot open a document by name through any of these routes, and
+    that gap predates this fix and affects the dot-adjacent shapes identically. This fix removes the
+    action that was harmful; it does not add a file-opening capability, and it should not be read as
+    doing so.
+
+    Asserting the two are indistinguishable is what keeps that honest. If someone later makes a
+    filename reachable, this fails and the failure says which shape got left behind.
+    """
+    degraded = "I could not do that"
+    spaced_result = await turn(spaced)
+    dot_result = await turn(dot_adjacent)
+
+    assert (spaced_result.status, bool(spaced_result.task_id)) == (
+        dot_result.status,
+        bool(dot_result.task_id),
+    ), (
+        f"{spaced!r} and {dot_adjacent!r} - the same filename, joined two ways - were handled "
+        f"differently: {spaced_result.status.value}/{spaced_result.task_id} vs "
+        f"{dot_result.status.value}/{dot_result.task_id}"
+    )
+    assert (degraded in (spaced_result.summary or "")) == (degraded in (dot_result.summary or "")), (
+        f"{spaced!r} and {dot_adjacent!r} reached different answers: "
+        f"{spaced_result.summary!r} vs {dot_result.summary!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_full_stop_that_ends_the_request_is_not_an_extension():
+    """`ea6f88f` drew this line deliberately; the fix must not erase it.
+
+    "open word." closes the request with a full stop and the application is what is being named.
+    "open excel.csv" opens an extension and the application is a segment of a filename. The rule added
+    for spaced filenames reads the same full stop, so this is the case that decides whether it kept
+    the judgement or quietly replaced it - and it kept it, because a full stop with nothing after it
+    can only be closing a sentence.
+    """
+    tool, args = await route("open word.")
+
+    assert tool == "system.open_application"
+    assert args == {"application": "Word"}
+
+    tool, args = await route("open excel.csv")
+
+    assert tool is None, f"'open excel.csv' became {tool!r} instead of naming a file"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "expected_app"),

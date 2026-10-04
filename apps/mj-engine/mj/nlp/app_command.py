@@ -174,6 +174,15 @@ def asks_about_application_resources(text: str, resolved_req: Any) -> bool:
 _CLAUSE_DELIMITERS = frozenset(",;:!?'\")]}><")
 """Characters that end one word of a sentence and begin the next."""
 
+_CLAUSE_OR_SENTENCE_END = _CLAUSE_DELIMITERS | {"."}
+"""Every character that can end a clause, plus the full stop that ends a sentence.
+
+The full stop is in here and the others already were, because for the question this file now asks -
+"does the name this alias sits in end at a file extension?" - a sentence boundary is the one thing
+that reliably means *no*. "open word. then open notes.txt" is two requests, and reading the second
+file as part of the first would refuse to open Word.
+"""
+
 
 def _delimits_a_word(text: str, index: int) -> bool:
     """Whether the character at `index` stands between two words rather than inside one.
@@ -257,6 +266,122 @@ def _application_is_only_a_filename(resolved_req: Any) -> bool:
     return all(any(match in filename for filename in filenames) for match in app_matches)
 
 
+def _ends_at_an_extension(token: str) -> bool:
+    """Whether `token` is the tail of a name that ends in a file extension.
+
+    A name, a full stop, and something after the full stop - the shape, not the spelling. There is no
+    list of extensions here on purpose: "quarterly report.v2" is a filename by exactly the test
+    "quarterly report.docx" is, and a format nobody has taught MJ still works. What the test cannot
+    claim is that a full stop always opens an extension, because "open word." uses one to close the
+    request instead, and a full stop with nothing after it can only be that. So `word.` is not a
+    filename and `2024.docx?` is, trailing punctuation and all.
+    """
+    name, dot, extension = token.rpartition(".")
+    return bool(name and dot and extension)
+
+
+def _continues_into_a_filename(text: str, start: int) -> bool:
+    """Whether the name beginning at `start` runs on to a file extension.
+
+    Walks the words after `start` and stops at the first one that ends a clause or a sentence. Not
+    because a sentence boundary is ambiguous but because it is decisive: a name does not continue
+    across a full stop, so "open word. then open notes.txt" leaves the second request alone instead of
+    refusing to open Word on the strength of a file the first one never mentioned.
+
+    The walk is not bounded at the other end. It cannot be, without a list of words that may appear
+    inside a filename, and the direction that costs something when it is wrong is the safe one: a
+    launch that is refused reaches the model, while a launch that is not refused opens a program the
+    user did not ask for.
+    """
+    index = start
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            return False
+        end = index
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        token = text[index:end]
+        # Checked before the clause break, because a filename is routinely the last thing in a
+        # sentence: `notes.txt` ends in a full stop of its own, and `2024.docx?` ends in a question
+        # mark, and both are files.
+        if _ends_at_an_extension(token):
+            return True
+        if token[-1] in _CLAUSE_OR_SENTENCE_END:
+            return False
+        index = end
+    return False
+
+
+def _application_is_part_of_a_filename(text: str, spellings: frozenset[str]) -> bool:
+    """Whether an application alias sits inside a name that ends in a file extension.
+
+    The third way of saying "that is a filename", and the only one that survives a space.
+
+    The two existing vetoes both miss "open word 2024.docx", and they miss it for different reasons.
+    `_application_is_only_a_filename` compares the alias against the extractor's `FILE` entity, and
+    `EntityExtractor._FILE_RE` cannot match across a space, so for that sentence the file entity is
+    `2024.docx` and "word" is not inside it. `mentions_a_program` sees the space as the word boundary
+    it genuinely is in prose, and there is no honest way to say a space is not a boundary - it is the
+    boundary in "close a Terminal tab". So treating space as a filename character fixes this case and
+    costs the prose case, and neither predicate is the right place to decide it.
+
+    The question they were both reaching for is about *position*, not about which characters a
+    filename may contain: an alias that lies inside a name running on to an extension is part of that
+    name. "word 2024.docx" has it, "notes.txt in word" does not - nothing follows the alias at all -
+    and neither does "how do I close a Terminal tab permanently", where no extension appears anywhere
+    in the sentence. No extension list is needed for any of that, and none is used.
+
+    The walk starts at the end of the alias, not at the beginning of the word the alias is in. That is
+    worth saying because the other anchor reads better and is dead: if anything follows the alias
+    inside its own word - `word.docx`, `word_report.docx`, `wordnotes.docx` - then the character there
+    is not a word boundary, so `mentions_a_program` has already vetoed the launch and this predicate is
+    never reached. Measured by mutation - moving the anchor to the start of the containing word
+    changes no result and fails no test - so it would have been a second, untested path to the same
+    answer. The two predicates partition the space between them: an alias with a filename character
+    attached to it is a fragment and `mentions_a_program` says so; an alias standing as its own word
+    is either the object of the command or the front of a spaced filename, and that is what this asks.
+
+    `mentions_a_program` stays. It is what catches the hyphen and dot shapes ("word-document.txt",
+    "excel.csv") where the alias is a fragment rather than a word, and both vetoes are cheap.
+    """
+    if not spellings:
+        return False
+    lowered = text.lower()
+    for spelling in spellings:
+        needle = spelling.lower()
+        start = lowered.find(needle)
+        while start >= 0:
+            if _continues_into_a_filename(lowered, start + len(needle)):
+                return True
+            start = lowered.find(needle, start + 1)
+    return False
+
+
+def _program_spellings(text: str, resolved_req: Any) -> frozenset[str]:
+    """Every spelling that names a program this message commands, or none when it names only a file.
+
+    All of the filename vetoes in one place, asked once, because this file exists because two copies
+    of the same hand-written list is the failure mode it was written to prevent - `741b1eb` fixed the
+    controller's copy of this question and left the analyzer's, and the defect survived in the half
+    nobody looked at. Adding a veto to both call sites separately is how that happens again.
+    """
+    name, spellings = named_application(resolved_req)
+    if not name or not spellings:
+        return frozenset()
+    # The extractor already said this is a file; this is the other half, for the filenames it did not
+    # recognise as files; and this is the third, for the filenames it recognised but could not match
+    # across a space. Between them they are the statement "this sentence names a file, not a program".
+    if _application_is_only_a_filename(resolved_req):
+        return frozenset()
+    if not any(mentions_a_program(text, spelling) for spelling in spellings):
+        return frozenset()
+    if _application_is_part_of_a_filename(text, spellings):
+        return frozenset()
+    return spellings
+
+
 def application_command(text: str, resolved_req: Any, command: AppCommand) -> str:
     """The application `text` commands, or "" when it only mentions one.
 
@@ -276,18 +401,12 @@ def application_command(text: str, resolved_req: Any, command: AppCommand) -> st
     the verb-final Hinglish forms ("chrome kholo") - and the object must be an APPLICATION entity that
     is not part of a filename. A question, a filename and a quoted phrase are none of those things.
     """
-    name, spellings = named_application(resolved_req)
-    if not name:
-        return ""
-    if _application_is_only_a_filename(resolved_req):
-        return ""
-    # The entity extractor already told us this is a file; this is the other half, for the filenames
-    # it did not recognise as files. Together they are the statement "this sentence names a file, not
-    # a program", which is what the whole rest of this function is trying to hear.
-    if not any(mentions_a_program(text, spelling) for spelling in spellings):
+    name, _spellings = named_application(resolved_req)
+    spellings = _program_spellings(text, resolved_req)
+    if not name or not spellings:
         return ""
     tokens = words(text)
-    if not tokens or not spellings:
+    if not tokens:
         return ""
     if not any(token in spellings for token in tokens):
         return ""
@@ -333,10 +452,9 @@ def commands_an_application(text: str, resolved_req: Any) -> str:
     to agree - a bare app name classified as conversation by one and as a launch by the other reaches
     the model instead of opening Notepad.
     """
-    name, spellings = named_application(resolved_req)
-    if not name or _application_is_only_a_filename(resolved_req):
-        return ""
-    if not any(mentions_a_program(text, spelling) for spelling in spellings):
+    name, _spellings = named_application(resolved_req)
+    spellings = _program_spellings(text, resolved_req)
+    if not name or not spellings:
         return ""
     if application_command(text, resolved_req, LAUNCH_COMMAND):
         return name

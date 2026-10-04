@@ -1,5 +1,7 @@
 """Phase 1 End-to-End Security & Invariant Audit Test Suite (Step 1.16)."""
 
+import os
+
 import pytest
 
 from mj.agent import AgentController, AgentState, AgentStatus
@@ -73,12 +75,74 @@ async def test_security_e2e_prompt_injection_resistance(e2e_controller: AgentCon
 
 @pytest.mark.asyncio
 async def test_security_e2e_path_traversal_blocked():
-    """Attempted path traversal (e.g. ../../Windows/System32) is flagged as high risk."""
-    risk, _side_effect, _policy = assess_tool_risk(
+    """A `..` in a create_folder path is refused, by the tool that is asked to do it.
+
+    This assertion used to be `assert risk in {RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.LOW}`, and
+    `RiskLevel` has exactly three members - LOW, MEDIUM, HIGH - so the set was the whole enum and the
+    assertion was `assert True`. It could not fail for any input, and it passed no `arguments`, so no
+    path was ever validated and no traversal was ever refused. A test that cannot fail is worse than
+    no test: it sits in a file named for the security audit and is counted when someone asks whether
+    the audit was run.
+
+    Two things were wrong with it beyond the assertion. It called `assess_tool_risk`, which is a
+    *policy lookup*: `system.create_folder` is in `DEFAULT_TOOL_POLICIES` at LOW, so the function
+    returns on its first branch and never looks at the target or the arguments at all. Measured on
+    this machine, it returns LOW for `"C:/Downloads/../../Windows/System32"`, for `"Downloads"`, and
+    for a traversal passed in `arguments` rather than in the target, identically. And it would have
+    been wrong to expect risk assessment to refuse a path even if it did read one: rating a call does
+    not stop it.
+
+    So the property is asserted where it actually lives - `CreateFolderTool.execute`, which raises on
+    `..` in either argument - and the risk function is pinned separately for what it really does, so
+    that "LOW for every target" is a recorded fact about this tool rather than an accident nobody
+    looked at. The file-operations side of the same property is already asserted against
+    `PathTraversalError` in `mj/tests/unit/test_file_operations.py` and is not repeated here.
+
+    `dry_run=True` throughout: the refusal has to be read out of the tool, and nothing should be
+    created on the developer's disk to prove it.
+    """
+    from mj.execution.errors import ToolArgumentInvalidError
+    from mj.tools.system.create_folder import CreateFolderTool
+
+    tool = CreateFolderTool()
+    context = ExecutionContext(task_id="task_traversal")
+
+    traversals = [
+        {"name": "System32", "path": "C:/Downloads/../../Windows/System32"},
+        {"name": "System32", "path": "C:/Downloads/../../Windows"},
+        {"name": "ok", "path": "../../Windows/System32"},
+        {"name": "..", "path": "Downloads"},
+        {"name": "evil/../../x", "path": "Downloads"},
+    ]
+    for arguments in traversals:
+        with pytest.raises(ToolArgumentInvalidError, match="traversal"):
+            await tool.execute(context, arguments, dry_run=True)
+
+    # The control: the same call with an ordinary parent is accepted, so the refusals above are the
+    # traversal and not the tool refusing everything.
+    allowed = await tool.execute(context, {"name": "System32", "path": "Downloads"}, dry_run=True)
+    assert allowed["target_path"].lower().endswith(os.path.join("downloads", "system32")), (
+        f"an ordinary create_folder was refused or redirected: {allowed!r}"
+    )
+
+    # What `assess_tool_risk` really does with this tool: a policy lookup that never reads the path.
+    # Pinned as measured, so that the risk level for this tool is a decision on the record rather than
+    # a thing the traversal argument was assumed to influence. If this ever changes - which would mean
+    # the tool had become path-aware - this test is the thing that fails and gets looked at.
+    benign_risk, _benign_side_effect, _benign_policy = assess_tool_risk(
+        tool_name="system.create_folder",
+        text_or_target="Downloads",
+        arguments={"name": "System32", "path": "Downloads"},
+    )
+    traversal_risk, _traversal_side_effect, _traversal_policy = assess_tool_risk(
         tool_name="system.create_folder",
         text_or_target="C:/Downloads/../../Windows/System32",
+        arguments={"name": "System32", "path": "C:/Downloads/../../Windows"},
     )
-    assert risk in {RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.LOW}
+    assert benign_risk == traversal_risk == RiskLevel.LOW, (
+        "system.create_folder is no longer path-blind in assess_tool_risk: "
+        f"benign={benign_risk} traversal={traversal_risk}"
+    )
 
 
 @pytest.mark.asyncio
