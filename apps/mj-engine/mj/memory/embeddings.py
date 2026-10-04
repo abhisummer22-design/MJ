@@ -12,6 +12,7 @@ from __future__ import annotations
 import gc
 import math
 import time
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -73,6 +74,42 @@ class EmbeddingService:
         except Exception:
             logger.warning("Embedding generation failed; falling back to lexical-only ranking", exc_info=True)
             return None
+
+    def embed_many(self, texts: Sequence[str]) -> list[list[float] | None]:
+        """Embed a batch, returning one vector per input in order (None where one could not be made).
+
+        Same model, same lazy load and same idle bookkeeping as `embed` - this is a batching wrapper,
+        not a second embedding model. It exists because indexing a folder calls this once per passage,
+        and `embed()`'s one-text-per-call form pays the ONNX invocation overhead on every call: a
+        500-file folder of 40 passages is 20,000 invocations, which takes minutes rather than seconds
+        batched through the same underlying `model.embed(list)`.
+
+        Blank and whitespace-only inputs are returned as None without touching the model, matching
+        `embed()`: they have no meaning to embed, and a caller storing them would be storing junk.
+        An empty batch is answered without loading the model at all, so a run with nothing to embed
+        costs nothing.
+        """
+        wanted = [text.strip() for text in texts]
+        results: list[list[float] | None] = [None] * len(wanted)
+        batch = [text for text in wanted if text]
+        if not batch:
+            return results
+
+        try:
+            model = self._get_model()
+            self._last_used_at = time.monotonic()
+            vectors = list(model.embed(batch))
+        except Exception:
+            logger.warning("Embedding generation failed for a batch of %d", len(batch), exc_info=True)
+            return results
+
+        iterator = iter(vectors)
+        for position, text in enumerate(wanted):
+            if not text:
+                continue
+            vector = next(iterator, None)
+            results[position] = vector.tolist() if vector is not None else None
+        return results
 
     def release(self) -> bool:
         """Drop the loaded model and return whether there was one to drop.

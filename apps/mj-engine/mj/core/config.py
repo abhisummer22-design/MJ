@@ -1,5 +1,8 @@
 """Application configuration and settings management using Pydantic Settings."""
 
+import json
+import os
+import re
 import tempfile
 from functools import lru_cache
 from pathlib import Path
@@ -206,6 +209,111 @@ class Settings(BaseSettings):
         description="Folder that screenshots are saved in. Leave empty for Pictures\\Screenshots.",
     )
 
+    # Document retrieval (RAG over the user's own files on disk)
+    #
+    # Nothing here is on by default that costs anything: with DOCUMENT_ROOTS empty there is no
+    # corpus, `scripts/index_documents.py` has to be run first, and until it is, retrieval costs a
+    # single "is the index empty?" read per turn and returns nothing.
+    DOCUMENT_RAG_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Whether a turn may look up passages from indexed files on this PC. Turning this off "
+            "makes MJ answer without any document context; the index itself is left alone."
+        ),
+    )
+    DOCUMENT_ROOTS: str = Field(
+        default="",
+        description=(
+            "Folders whose files MJ may read and index, separated by ',' or ';' or newlines, or a "
+            "JSON list string. Paths are resolved and compared case-insensitively on Windows. "
+            "Nothing outside these folders is ever opened, and a link pointing out of them is not "
+            "followed - the roots are a hard boundary, not a starting point for a wider walk."
+        ),
+    )
+    DOCUMENT_EXTENSIONS: str = Field(
+        default=(
+            ".md,.markdown,.txt,.py,.pyi,.json,.yaml,.yml,.toml,.csv,.tsv,.ini,.cfg,.conf,.env.example,"
+            ".log,.rst,.js,.jsx,.mjs,.ts,.tsx,.html,.htm,.css,.sql,.sh,.ps1,.xml,.srt,.vtt"
+        ),
+        description=(
+            "Extensions the indexer will read, comma-separated and each starting with a dot. Plain "
+            "text only: PDF and DOCX need a parser this project does not depend on, and guessing at "
+            "binary content produces passages nobody can trust."
+        ),
+    )
+    DOCUMENT_MAX_FILE_BYTES: int = Field(
+        default=2_000_000,
+        gt=0,
+        description=(
+            "Files larger than this are skipped and reported. A whole log or dump in one passage "
+            "would be indexed and never usefully retrieved."
+        ),
+    )
+    DOCUMENT_CHUNK_CHARS: int = Field(
+        default=1200,
+        gt=0,
+        description=(
+            "Target characters per passage. Sized to the embedding model's window: the local "
+            "MiniLM takes 512 tokens, and English prose runs about 3.5 characters to a token, so "
+            "1200 characters is roughly 340 tokens and the vector describes the whole passage "
+            "rather than its first half."
+        ),
+    )
+    DOCUMENT_CHUNK_MAX_CHARS: int = Field(
+        default=1800,
+        gt=0,
+        description=(
+            "Hard ceiling per passage, not counting the overlap a passage carries from the one "
+            "before it. 1800 characters is about 510 tokens - the edge of the model's window. A "
+            "single line longer than this becomes a passage of its own rather than being cut in "
+            "half, because half a line of source code is not a readable citation."
+        ),
+    )
+    DOCUMENT_CHUNK_OVERLAP_CHARS: int = Field(
+        default=200,
+        ge=0,
+        description=(
+            "Characters of the previous passage repeated at the start of the next, counted in whole "
+            "lines. Enough that a sentence spanning a boundary is still fully present in one "
+            "passage; the retrieval step drops a passage that overlaps one it already returned, so "
+            "the repetition costs nothing at answer time."
+        ),
+    )
+    DOCUMENT_TOP_K: int = Field(
+        default=3,
+        gt=0,
+        description=(
+            "How many passages a turn may be shown. Three at ~1200 characters is about 1k tokens, "
+            "which fits the room an 8192-token context leaves after the system prompt and tool "
+            "catalogue. More would crowd out the conversation itself."
+        ),
+    )
+    DOCUMENT_MIN_SIMILARITY: float = Field(
+        default=0.30,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Floor a passage's blended score must clear to be shown at all; below it, nothing is "
+            "returned. Measured against the local model on a labelled 22-query corpus: at 0.30 it "
+            "retrieved 12 of the 16 questions a passage really answered and none of the 6 that "
+            "nothing answered. Raise it to be stricter and lose real passages; lower it and start "
+            "injecting untrusted text that is not about the question."
+        ),
+    )
+    DOCUMENT_MAX_PASSAGE_CHARS: int = Field(
+        default=1600,
+        gt=0,
+        description=(
+            "Cap on the passage text actually put in the prompt. Truncation is marked in the block "
+            "so the model is never shown a half sentence as if it were the whole passage."
+        ),
+    )
+    DOCUMENT_MAX_PASSAGE_TOTAL_CHARS: int = Field(
+        default=4000,
+        gt=0,
+        description="Cap on all passage text in one turn, so a long conversation cannot be crowded out.",
+    )
+
     # Confirmations
     CONFIRMATION_SWEEP_SECONDS: float = Field(
         default=30.0,
@@ -270,6 +378,57 @@ class Settings(BaseSettings):
         if isinstance(self.ALLOWED_ORIGINS, str):
             return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
         return list(self.ALLOWED_ORIGINS)
+
+    @property
+    def document_root_paths(self) -> list[Path]:
+        """The configured index roots as resolved absolute paths, in the order they were configured.
+
+        Accepts a JSON list or a string separated by commas, semicolons or newlines. Commas and
+        semicolons are both tried rather than picking one, because the obvious separator is wrong on
+        one platform or the other: `os.pathsep` is `;` on Windows and `:`, which would split every
+        POSIX path in half. A Windows directory name may still contain a comma or a semicolon; such
+        a root has to be passed to `scripts/index_documents.py` on the command line instead, and
+        that is stated in the setting's description rather than left as a surprise.
+        """
+        raw = self.DOCUMENT_ROOTS
+        if isinstance(raw, (list, tuple)):
+            parts: list[str] = [str(item) for item in raw]
+        else:
+            text = str(raw).strip()
+            if text.startswith("["):
+                try:
+                    parsed = json.loads(text)
+                except ValueError:
+                    parsed = None
+                parts = [str(item) for item in parsed] if isinstance(parsed, list) else []
+            else:
+                parts = re.split(r"[,;\r\n]+", text)
+
+        roots: list[Path] = []
+        seen: set[str] = set()
+        for part in parts:
+            candidate = part.strip().strip('"').strip("'").strip()
+            if not candidate:
+                continue
+            try:
+                resolved = Path(candidate).expanduser().resolve()
+            except OSError:
+                # An unusable path is reported by the index command, not by importing Settings.
+                continue
+            # Case-insensitively on Windows, where C:\Notes and C:\NOTES are one folder; a repeated
+            # root would otherwise be walked twice and every file indexed under itself.
+            key = str(resolved).casefold() if os.name == "nt" else str(resolved)
+            if key in seen:
+                continue
+            seen.add(key)
+            roots.append(resolved)
+        return roots
+
+    @property
+    def document_extension_set(self) -> set[str]:
+        """Configured extensions, lower-cased and each with its leading dot."""
+        wanted = {part.strip().lower() for part in str(self.DOCUMENT_EXTENSIONS).split(",")}
+        return {part if part.startswith(".") else f".{part}" for part in wanted if part}
 
 
 @lru_cache

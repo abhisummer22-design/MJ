@@ -58,6 +58,7 @@ from mj.ai.base import (
 from mj.ai.prompt import build_chat_messages
 from mj.core.config import Settings
 from mj.core.errors import AIException, AIRequestException
+from mj.documents.prompt import attach_passages
 from mj.domain.task import Task
 from mj.execution.models import ExecutionContext
 from mj.nlp.request_guard import is_meaningful_request
@@ -163,6 +164,15 @@ class ChatContext:
     preferences: UserPreferences | None = None
     recent_actions: list[str] = field(default_factory=list)
     """What MJ recently did on the PC, oldest first, taken out of `history` by `history_for_model`."""
+
+    document_context: list[dict[str, Any]] = field(default_factory=list)
+    """Passages retrieved from the user's own indexed files, as `DocumentRetriever.retrieve` returns them.
+
+    These are *not* put in the system prompt. The system prompt gets the rule that says how to read
+    them; the passages themselves are appended to the message being answered, so untrusted file bytes
+    never inherit the authority of the system message. The two halves belong together, and
+    `mj.documents.prompt` explains why they are split this way.
+    """
 
 
 BuildTask = Callable[..., Task]
@@ -449,9 +459,13 @@ class LLMTurnRunner:
             fallback_user_text=user_input,
             memory_context=chat.memory_context,
             preferences=chat.preferences,
+            document_context=chat.document_context,
         )
         system = messages[0].model_copy(update={"content": messages[0].content + TOOL_USE_GUIDANCE})
-        return [system, *messages[1:]]
+        # Passages ride on the message being answered, after the user's own words, so the model reads
+        # them as an attachment to the question rather than as part of the system instruction. The
+        # rule that governs them is already in `system` above.
+        return attach_passages([system, *messages[1:]], chat.document_context)
 
     async def open(
         self,

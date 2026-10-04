@@ -85,6 +85,20 @@ class DatabaseManager:
         if existing_columns and "embedding" not in existing_columns:
             sync_conn.execute(text("ALTER TABLE memories ADD COLUMN embedding JSON"))  # type: ignore[attr-defined]
 
+        # The document index's manifest, same story: a database created before the document tables
+        # existed has no `indexed_files` at all (create_all above just made it), and one created while
+        # `indexed_files` existed but before this column does need the column added. The `embedding`
+        # name is deliberately not reused here - these are two unrelated columns in two unrelated
+        # tables, and this file deliberately does not drop or rewrite anything that already exists.
+        document_columns = {
+            row[1]
+            for row in sync_conn.execute(text("PRAGMA table_info(indexed_files)")).fetchall()  # type: ignore[attr-defined]
+        }
+        if document_columns and "chunker_signature" not in document_columns:
+            sync_conn.execute(  # type: ignore[attr-defined]
+                text("ALTER TABLE indexed_files ADD COLUMN chunker_signature VARCHAR(128) NOT NULL DEFAULT ''")
+            )
+
     async def close(self) -> None:
         """Dispose of database engine connections cleanly."""
         logger.info("Disposing database connections...")

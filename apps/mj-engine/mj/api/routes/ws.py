@@ -18,6 +18,8 @@ from mj.core.config import Settings, get_settings
 from mj.core.errors import AIException, InvalidRequestException
 from mj.core.logging import get_logger
 from mj.core.session_logger import log_session_activity
+from mj.documents.prompt import attach_passages
+from mj.documents.turn import run_turn_documents
 from mj.entities import get_entity_service
 from mj.memory import MemorySaveOutcome, run_turn_memory
 from mj.nlp import get_nlp_service
@@ -477,6 +479,25 @@ async def websocket_chat_endpoint(
                         db=memory_db,
                     )
 
+                # Its own transaction and the same reasoning as the memory block above: a document
+                # index that is unavailable costs the reply its reference passages, never the turn. It
+                # reads nothing from the conversation and deletes nothing, so `clear chat` - handled
+                # earlier in this loop, before any of this runs - cannot reach it.
+                async with db_manager.session() as document_db:
+                    document_outcome, document_context = await run_turn_documents(
+                        text=user_text,
+                        db=document_db,
+                        settings=settings,
+                    )
+
+                if document_outcome.failed:
+                    logger.error(
+                        "Document retrieval failed for turn %s; answering without it: status=%s error=%s",
+                        req_id,
+                        document_outcome.status,
+                        document_outcome.error,
+                    )
+
                 if memory_outcome.failed:
                     logger.error(
                         "Long-term memory failed for turn %s; answering without it: status=%s error=%s",
@@ -518,6 +539,7 @@ async def websocket_chat_endpoint(
                             memory_context=memory_context,
                             preferences=preferences,
                             recent_actions=recent_actions,
+                            document_context=document_context,
                         ),
                         settings=settings,
                     )
@@ -595,7 +617,9 @@ async def websocket_chat_endpoint(
                             fallback_user_text=user_text,
                             memory_context=memory_context,
                             preferences=preferences,
+                            document_context=document_context,
                         )
+                        messages_payload = attach_passages(messages_payload, document_context)
 
                         ai_req = AIRequest(
                             model=settings.AI_MODEL or "qwen3:14b",

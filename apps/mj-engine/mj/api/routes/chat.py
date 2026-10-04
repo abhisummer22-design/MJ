@@ -14,6 +14,8 @@ from mj.context import get_context_manager
 from mj.core.config import Settings, get_settings
 from mj.core.errors import AIInvalidResponseException, InvalidRequestException
 from mj.core.session_logger import log_session_activity
+from mj.documents.prompt import attach_passages
+from mj.documents.turn import run_turn_documents
 from mj.entities import get_entity_service
 from mj.memory import MemorySaveOutcome, run_turn_memory
 from mj.nlp import get_nlp_service
@@ -189,6 +191,23 @@ async def post_chat(
             db=memory_db,
         )
 
+    # Same shape and the same reason as the memory block above: its own transaction, and a failure
+    # costs the reply its reference passages rather than the reply. It also reads nothing from the
+    # conversation and deletes nothing, so `clear chat` cannot reach it.
+    async with db_manager.session() as document_db:
+        document_outcome, document_context = await run_turn_documents(
+            text=user_text,
+            db=document_db,
+            settings=settings,
+        )
+
+    if document_outcome.failed:
+        logger.error(
+            "Document retrieval failed for this turn; replying without it: status=%s error=%s",
+            document_outcome.status,
+            document_outcome.error,
+        )
+
     if memory_outcome.failed:
         logger.error(
             "Long-term memory failed for this turn; replying without it: status=%s error=%s",
@@ -230,7 +249,12 @@ async def post_chat(
             fallback_user_text=user_text,
             memory_context=memory_context,
             preferences=preferences,
+            document_context=document_context,
         )
+        # The system prompt now carries the rule for reading retrieved passages; this puts the
+        # passages themselves on the message being answered, which is the same split the WebSocket
+        # turn uses via `attach_passages`.
+        messages_payload = attach_passages(messages_payload, document_context)
 
         provider: AIProvider = get_ai_provider(settings)
         ai_req = AIRequest(
