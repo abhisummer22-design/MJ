@@ -147,7 +147,13 @@ async def test_the_floor_is_applied_to_the_blended_score(manager, tmp_path):
 
     # Semantic is 1.0 for wifi.md but its lexical overlap is small for a long query, so raising the floor
     # removes it rather than the semantic term carrying it through.
-    long_query = "wifi " + "and " * 40
+    #
+    # The filler word used to be `and`, which made this test depend on the very thing it was meant to
+    # be independent of: forty copies of a function word used to dilute the lexical denominator, and
+    # they no longer count at all, so the same query now scores 1.0 and a 0.90 floor no longer removes
+    # it. `elephant` dilutes the denominator for the reason the test cares about - a query with a lot of
+    # content the passage does not have - rather than for the reason the bug had.
+    long_query = "wifi " + "elephant " * 40
     assert await retrieve(manager, long_query, min_similarity=0.30)
     assert await retrieve(manager, long_query, min_similarity=0.90) == []
 
