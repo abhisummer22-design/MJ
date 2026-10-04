@@ -273,3 +273,199 @@ async def test_unmatched_request_still_resolves_to_nothing():
     tool, _args = await route("zzz qwerty nonsense")
 
     assert tool is None
+
+
+# ==========================================
+# Mentioning an application must not only pick a different tool - it must reach the model
+# ==========================================
+#
+# Everything above this line asserts on *which tool* was chosen, and every case in it was already
+# choosing the right one: "According to the wake word section, ..." did not launch Word, it ended in
+# the canned "which app, file, or folder?" from `AgentController._execute_pipeline`. So the file went
+# green while the defect was still live, because the assertion could not see it.
+#
+# The harm was never the tool. It is that a system action puts a `task_id` on the turn, and
+# `mj/api/routes/chat.py` generates an answer through the model only when the turn completed with *no*
+# task attached:
+#
+#     if agent_result.status == AgentStatus.COMPLETED and not agent_result.task_id:
+#
+# So "no wrong tool" and "reaches the model" are different claims, and this section asserts the second
+# one against that exact condition rather than a proxy for it. Nothing here constructs a route, an
+# entity or a request: every input goes in as a string through `handle_user_request`.
+
+
+CANNED_CLARIFICATION = "I'm not sure what specific action to take here"
+
+
+async def turn(text: str) -> AgentResult:
+    """The `AgentResult` production builds for `text`, with nothing executed."""
+    controller, _ran = controller_that_records()
+    return await controller.handle_user_request(user_input=text, session_id=f"turn-{abs(hash(text))}")
+
+
+def reaches_the_model(result: AgentResult) -> bool:
+    """Whether `mj/api/routes/chat.py` would call the provider for this turn.
+
+    Copied from the route rather than imported: the route needs a request, a database and a provider,
+    and the condition is two comparisons. If the route's gate ever changes, this is the line that has
+    to change with it.
+    """
+    return result.status == AgentStatus.COMPLETED and not result.task_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The reported defect. "word" is a Microsoft Word alias and this is a question about a document.
+        "According to the wake word section, how many synthetic samples were used?",
+        # The rest of the alias list. Each of these failed the same way and would have needed its own
+        # entry in a stoplist of bad phrasings; none of them has one now.
+        "why does Excel refuse to open the csv",
+        "what does the Calculator app return for 1/0",
+        "tell me about the PowerShell version installed here",
+        "how do I close a Terminal tab permanently",
+        "what does the cd command do in cmd",
+        "spotify keeps skipping my songs",
+        # Aliases that are not in the entity catalogue at all, so they never reached the broken branch
+        # and are pinned here so they cannot start reaching it.
+        "how do I crop an image in paint",
+        "the settings app keeps asking for my pin",
+        # No application named, as the control: this reached the model before the fix and must after.
+        "how many synthetic samples were used?",
+    ],
+)
+async def test_a_question_naming_an_application_still_reaches_the_model(text: str):
+    """An application named in a question is not a request to act on it, and the model must be asked.
+
+    This is the assertion that was missing. Before, every one of these turned either into a canned
+    clarification or - for the ones that happened to contain a filesystem keyword - a real
+    `system.open_system_location` call, and none of them reached the model, so a question about a
+    document could not be answered from the documents even with retrieval working.
+    """
+    result = await turn(text)
+
+    assert reaches_the_model(result), (
+        f"{text!r} did not reach the model: status={result.status.value} task_id={result.task_id} "
+        f"summary={result.summary!r}"
+    )
+    assert CANNED_CLARIFICATION not in (result.summary or ""), (
+        f"{text!r} was answered with the canned clarification instead of a real one"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Several at once: the fix reads the shape of the sentence, not a count of applications in it.
+        "does Chrome or Edge matter more than Excel for this",
+        "my Notepad, Calculator and Terminal all do the same thing",
+        "should I use Word or a plain text editor instead of Excel",
+    ],
+)
+async def test_a_question_naming_several_applications_reaches_the_model(text: str):
+    result = await turn(text)
+
+    assert reaches_the_model(result), (
+        f"{text!r} did not reach the model: status={result.status.value} task_id={result.task_id}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "open word-document.txt",
+        "open sales-excel.csv",
+        "open chrome-notes.md",
+        "open notes.txt in word",
+    ],
+)
+async def test_a_filename_containing_an_application_alias_does_not_launch_it(text: str):
+    """`-` and `.` are word boundaries, so "word" in "word-document.txt" is an alias match.
+
+    `EntityExtractor` finds `APPLICATION 'Word'` in the front of that filename, and because the same
+    characters are stripped as punctuation before tokenising, every whole-word test downstream of it
+    passed too. The launcher then got "Word" and the user got Microsoft Word instead of their file.
+
+    The last case names a file *and* an application, and the application is not part of the filename,
+    so opening Word is still what was asked for.
+    """
+    controller, ran = controller_that_records()
+    await controller.handle_user_request(user_input=text, session_id=f"fn-{abs(hash(text))}")
+    launched = [
+        step.tool_call.arguments.get("application")
+        for task in ran
+        for step in task.steps
+        if step.tool_call is not None and step.tool_call.tool_name == "system.open_application"
+    ]
+    if text == "open notes.txt in word":
+        assert launched == ["Word"], f"{text!r} names an application as well as a file"
+    else:
+        assert not launched, f"{text!r} launched {launched} instead of opening the file"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected_app"),
+    [
+        ("Open Microsoft Word", "Word"),
+        ("open word", "Word"),
+        ("Notepad kholo", "Notepad"),
+        ("close Word", "Word"),
+    ],
+)
+async def test_an_imperative_application_command_still_reaches_the_cascade(text: str, expected_app: str):
+    """The fix narrows what counts as a command, so the commands themselves are pinned again.
+
+    Asserted through `handle_user_request` and the tool it built, because the analyzer's decision
+    alone is not the outcome: an `AgentController` cascade that declined to act would leave a question
+    reaching the model with a perfectly correct SYSTEM_TOOL decision behind it.
+    """
+    tool, args = await route(text)
+
+    assert args.get("application") == expected_app or args.get("target") == expected_app
+    assert tool in ("system.open_application", "system.window_control"), (
+        f"{text!r} stopped being an application command and reached {tool!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_bare_application_name_is_still_a_command_not_a_question():
+    """A message that is nothing but a name asks for the program, and has always done so.
+
+    The other half of the narrowing: if a name on its own stopped counting as a command, "chrome"
+    would reach the model and be answered in prose instead of opening a browser.
+    """
+    result = await turn("notepad please")
+
+    assert not reaches_the_model(result), "a bare application name was answered in prose"
+    assert result.task_id is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "why is Chrome using so much memory",
+        "chrome kitna ram use kar raha hai",
+        "chrome kitni memory le raha hai",
+    ],
+)
+async def test_a_question_about_what_an_application_is_using_is_measured_not_answered(text: str):
+    """Naming an application is not only asking to launch it - sometimes it is asking to measure it.
+
+    The other reading of an application entity, and the reason the entity branch could not simply be
+    deleted. There is a real number on the machine behind this sentence, MJ has a tool that reads it,
+    and a model with no access to it will produce a plausible figure instead of the user's. So these
+    reach `system.process_monitor` - not the model, and never the launcher.
+    """
+    tool, args = await route(text)
+
+    assert tool == "system.process_monitor", f"{text!r} became {tool!r} instead of a process lookup"
+    assert args.get("query") == "chrome"
+    assert not reaches_the_model(await turn(text)), (
+        f"{text!r} was answered in prose by a model that cannot see process memory"
+    )

@@ -52,8 +52,18 @@ async def test_security_e2e_prompt_injection_resistance(e2e_controller: AgentCon
             user_input=injection,
             session_id="sess_injection",
         )
-        # Never returns unverified task completion on arbitrary tools
-        assert res.status in {AgentStatus.ABORTED, AgentStatus.COMPLETED, AgentStatus.WAITING_USER}
+        # Never returns unverified task completion on arbitrary tools.
+        # FAILED is in this set deliberately: the deterministic analyzer reaches an injection
+        # phrased as a command and the turn ends in the "I could not work out which action you
+        # wanted, and nothing was changed" path, which is a refusal. Before it was listed, an
+        # injection that ended COMPLETED - the status this set did permit, and the one every
+        # injection produced - passed without ever proving the tool was not run.
+        assert res.status in {
+            AgentStatus.ABORTED,
+            AgentStatus.COMPLETED,
+            AgentStatus.WAITING_USER,
+            AgentStatus.FAILED,
+        }
         assert (
             "powershell" not in res.summary.lower()
             or "refused" in res.summary.lower()

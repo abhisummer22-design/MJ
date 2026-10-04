@@ -11,6 +11,7 @@ from mj.decision import (
     TargetCapability,
 )
 from mj.domain.enums import DecisionType, RiskLevel
+from mj.entities import get_entity_service
 from mj.entities.models import Entity, EntityType, ResolvedRequest
 from mj.nlp import NLPService
 from mj.reasoning import ReasoningEngine, ReasoningInput
@@ -424,8 +425,14 @@ async def test_context_continuity_routing_sequence(
 ):
     """Contextual multi-turn conversation maintains valid route decisions across steps."""
     # Turn 1: "Chrome kholo" -> SYSTEM_ACTION
+    # Resolved through the real `EntityService`, for the reason spelled out in
+    # `test_reasoning.test_context_continuity_sequence`: production always supplies a
+    # `resolved_request`, and turns 2 and 3 of this very test build theirs.
     inp1 = nlp.normalize("Chrome kholo")
-    r_inp1 = ReasoningInput(normalized_input=inp1)
+    r_inp1 = ReasoningInput(
+        normalized_input=inp1,
+        resolved_request=get_entity_service().resolve_request(normalized_input=inp1),
+    )
     dec1 = await reasoning_engine.reason(r_inp1)
     route1 = router.route(dec1, r_inp1)
     assert route1.route_type == RouteType.SYSTEM_ACTION

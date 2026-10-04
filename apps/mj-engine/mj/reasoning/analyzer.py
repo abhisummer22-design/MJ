@@ -6,6 +6,7 @@ from typing import Final
 from mj.domain.enums import DecisionType
 from mj.domain.reasoning import ReasoningDecision
 from mj.entities.models import EntityType
+from mj.nlp.app_command import asks_about_application_resources, commands_an_application
 from mj.nlp.command_matcher import is_clear_chat_command
 from mj.reasoning.models import ReasoningInput
 from mj.reasoning.policy import is_unsafe_action
@@ -25,11 +26,6 @@ ACTION_VERBS: Final[re.Pattern[str]] = re.compile(
 )
 
 # Known applications and websites
-KNOWN_APPS_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:chrome|notepad|calculator|paint|cmd|terminal|powershell|explorer|spotify|settings|vscode|vs\s*code|edge|firefox|word|excel)\b",
-    re.IGNORECASE,
-)
-
 KNOWN_SITES_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(?:youtube|google|github|twitter|reddit|wikipedia|gmail)\b",
     re.IGNORECASE,
@@ -194,6 +190,24 @@ class DeterministicAnalyzer:
                     summary="Local system settings control command detected.",
                 )
 
+        # 7.2. What is a named application using?
+        #
+        # "chrome kitna ram use kar raha hai" asks for a number MJ can go and measure, which is a
+        # different kind of request from asking what the word "chrome" means. The entity branch below
+        # used to be what carried this - any mention of an app was a system action - so when the
+        # entity stopped being sufficient on its own, this sentence stopped reaching the tool that
+        # answers it and started reaching the model, which has no way to know and will say something
+        # plausible instead. It is asked here, next to the other machine-state patterns, for the same
+        # reason they are.
+        if req and asks_about_application_resources(text, req):
+            return build_deterministic_decision(
+                decision_type=DecisionType.SYSTEM_TOOL,
+                reasoning_input=reasoning_input,
+                tools_required=["system_control"],
+                confidence=0.95,
+                summary="Question about what a named application is using.",
+            )
+
         # 7.5. Chat Management / Clear History check
         if is_clear_chat_command(lower):
             return build_deterministic_decision(
@@ -241,7 +255,24 @@ class DeterministicAnalyzer:
                     summary="Target website specified or resolved from context.",
                 )
 
-            if EntityType.APPLICATION in entity_types:
+            # Naming an application is not asking to control one.
+            #
+            # This read the presence of an APPLICATION entity as the intent, and an entity says a
+            # thing was mentioned, not that the user asked to do it to that thing. "word", "excel",
+            # "terminal", "calculator", "cmd" and "settings" are all aliases in
+            # `EntityNormalizer.APP_MAP` and all of them are ordinary English too, so every document
+            # question that happened to contain one was classified as a system action here. That is
+            # not a wrong tool, it is a dead end: this decision is what puts a `task_id` on the turn,
+            # and the chat route only calls the model when the turn completed with *no* task attached
+            # (chat.py:244). So a question about a document that happened to contain an application
+            # alias returned a canned "which app, file, or folder?" and the retrieval the previous
+            # commit made reachable could never answer a question phrased like that.
+            #
+            # The question is therefore asked of the sentence rather than of the entity list, and it is
+            # asked of `mj.nlp.app_command` - the same predicate `AgentController._resolve_tool_and_args`
+            # uses to choose between launching, closing and naming. Two copies of that rule is how the
+            # controller's half got fixed in `741b1eb` while this half stayed broken, so there is one.
+            if EntityType.APPLICATION in entity_types and commands_an_application(text, req):
                 return build_deterministic_decision(
                     decision_type=DecisionType.SYSTEM_TOOL,
                     reasoning_input=reasoning_input,
@@ -269,16 +300,25 @@ class DeterministicAnalyzer:
                 summary="Known website target detected.",
             )
 
-        if KNOWN_APPS_RE.search(lower) and any(
-            v in lower for v in ("kholo", "open", "launch", "chalao", "band", "close")
-        ):
-            return build_deterministic_decision(
-                decision_type=DecisionType.SYSTEM_TOOL,
-                reasoning_input=reasoning_input,
-                tools_required=["system_control"],
-                confidence=0.95,
-                summary="Known application target detected.",
-            )
+        # `KNOWN_APPS_RE` used to sit here, as a second answer to the question the entity branch above
+        # now asks properly. It was a hand-written copy of the alias list that drifts from
+        # `EntityNormalizer.APP_MAP`, and it asked it with a substring test - "does the sentence
+        # contain open, launch, kholo, band or close anywhere" - which is the same mistake in the same
+        # place: "how do I close a Terminal tab permanently?" contains "close", so asking how to close
+        # a tab was classified as a request to close the user's terminal, and "open word-document.txt"
+        # contains "open", so a filename was too.
+        #
+        # It was also doing nothing. Every alias it covered that `APP_MAP` knows is already handled by
+        # the entity branch, and every alias only it knows - paint, explorer, firefox, vs code,
+        # settings - produced zero tool steps, because with no APPLICATION entity there is nothing for
+        # the launcher to be handed. Measured across all of them before this line was removed; the
+        # honest outcome for "open paint" is now the degraded "I could not do that" rather than the
+        # canned "which app, file, or folder?", and both are non-answers, so nothing that worked stops
+        # working. Teaching the entity catalogue about those programs is the fix for that, and
+        # `mj/entities/normalizer.py` is not this file.
+        #
+        # `KNOWN_SITES_RE` above has the same shape and is left alone: websites are a different
+        # entity, a different predicate and not what this defect was reported as.
 
         # 9. Working Context Continuity
         if wc and wc.active_website and any(v in lower for v in ("search", "kholo", "play", "chalao")):

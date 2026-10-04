@@ -505,15 +505,27 @@ async def test_a_degraded_request_is_still_gated_by_the_permission_engine():
 @pytest.mark.asyncio
 async def test_the_deterministic_fast_path_is_not_degraded():
     """A decision the analyzer really made is not a stand-in, and must not be flagged as one."""
+    from mj.entities import get_entity_service
     from mj.nlp.service import NLPService
     from mj.reasoning.engine import ReasoningEngine
     from mj.reasoning.models import ReasoningInput
 
     nlp = NLPService()
     engine = ReasoningEngine()
+    entities = get_entity_service()
 
     for text in ("open calculator", "volume 40 kar do", "rename report.pdf to invoice.pdf"):
-        decision = await engine.reason(ReasoningInput(normalized_input=nlp.normalize(text)))
+        normalized = nlp.normalize(text)
+        # With a `resolved_request`, which is what `AgentController._execute_pipeline` - the only
+        # place production builds one - always passes. Asked without it, "open calculator" has no
+        # application in front of the analyzer to classify, so what this asserts is the fallback
+        # rather than the fast path, and the fast path it meant to check was never exercised.
+        decision = await engine.reason(
+            ReasoningInput(
+                normalized_input=normalized,
+                resolved_request=entities.resolve_request(normalized_input=normalized),
+            )
+        )
         assert decision.is_degraded is False, text
         assert decision.decision_type == DecisionType.SYSTEM_TOOL, text
 

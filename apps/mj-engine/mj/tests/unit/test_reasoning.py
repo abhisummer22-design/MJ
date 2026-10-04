@@ -4,6 +4,7 @@ import pytest
 
 from mj.ai.base import AIHealthStatus, AIProvider, AIResponse
 from mj.domain.enums import DecisionType, RiskLevel
+from mj.entities import get_entity_service
 from mj.entities.models import Entity, EntityType, ResolvedRequest
 from mj.nlp import NLPService
 from mj.reasoning import (
@@ -305,8 +306,16 @@ async def test_reasoning_consistency_across_phrasings(nlp: NLPService, engine: R
 async def test_context_continuity_sequence(nlp: NLPService, engine: ReasoningEngine):
     """Turn sequence maintains context relevance across steps."""
     # Step 1: "Chrome kholo"
+    #
+    # Resolved through the real `EntityService` rather than handed over with no `resolved_request` at
+    # all. Production's only construction of `ReasoningInput` is `AgentController._execute_pipeline`,
+    # which always supplies one, so the omitted request was a shape the running app never produces -
+    # and an analyzer asked about an application with no application in front of it has nothing to
+    # classify, which is why this turn needed a fallback name list to be recognisable at all. Turns 2
+    # and 3 below build their requests for the same reason.
     inp1 = nlp.normalize("Chrome kholo")
-    dec1 = await engine.reason(ReasoningInput(normalized_input=inp1))
+    req1 = get_entity_service().resolve_request(normalized_input=inp1)
+    dec1 = await engine.reason(ReasoningInput(normalized_input=inp1, resolved_request=req1))
     assert dec1.decision_type == DecisionType.SYSTEM_TOOL
 
     # Step 2: "Usme YouTube kholo" (Active app: Chrome)

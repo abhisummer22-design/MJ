@@ -4,7 +4,6 @@ import asyncio
 import logging
 import re
 import uuid
-from dataclasses import dataclass
 from typing import Any
 
 from mj.agent.confirmation_flow import ConfirmationFlow
@@ -35,11 +34,28 @@ from mj.domain.enums import DecisionType, TaskStatus
 from mj.domain.task import Task, TaskStep
 from mj.domain.tool import ToolCall
 from mj.entities import EntityService
-from mj.entities.models import EntityType
 from mj.execution.dispatcher import ToolDispatcher
 from mj.execution.models import ExecutionContext
 from mj.execution.orchestrator import ActionOrchestrator
 from mj.memory.manager import MemoryManager
+from mj.nlp.app_command import (
+    CLOSE_COMMAND as _CLOSE_COMMAND,
+)
+from mj.nlp.app_command import (
+    LAUNCH_COMMAND as _LAUNCH_COMMAND,
+)
+from mj.nlp.app_command import (
+    RESOURCE_SUBJECT_WORDS,
+)
+from mj.nlp.app_command import (
+    application_command as _application_command,
+)
+from mj.nlp.app_command import (
+    is_bare_application_name as _is_bare_application_name,
+)
+from mj.nlp.app_command import (
+    named_application as _named_application,
+)
 from mj.nlp.command_matcher import is_clear_chat_command
 from mj.nlp.request_guard import NOT_A_REQUEST_REPLY, is_meaningful_request
 from mj.nlp.service import NLPService
@@ -54,166 +70,6 @@ from mj.verification.engine import VerificationEngine
 from mj.working_context import WorkingContextManager
 
 logger = logging.getLogger("mj.agent.controller")
-
-@dataclass(frozen=True)
-class _AppCommand:
-    """The shape of a command that acts on an application, in both word orders MJ hears.
-
-    `head` is a verb a command puts *first* ("open Word", "launch chrome"); `tail` is a phrase it puts
-    *last* ("chrome kholo", "notepad band karo"). English is verb-first and Hinglish is verb-final, and
-    a router that only knew one of them would have to be taught the other as a special case each time.
-    """
-
-    head: frozenset[str]
-    tail: tuple[str, ...]
-
-
-_LAUNCH_COMMAND = _AppCommand(
-    head=frozenset({"open", "launch", "start", "run"}),
-    tail=(
-        "kholo",
-        "khol do",
-        "khol de",
-        "chalu karo",
-        "chalu kardo",
-        "chala do",
-        "chalao",
-        # "notepad open karo" is the same command as "open notepad" with the English verb moved to the
-        # end, which is what "notepad open karo" is. It used to work only because "open" happened to
-        # appear somewhere in the sentence, so reading the verb's position correctly means spelling
-        # out the suffixed form rather than losing it.
-        "open karo",
-        "open kardo",
-        "launch karo",
-        "start karo",
-        "run karo",
-    ),
-)
-"""Words that actually ask for an application to be started."""
-
-_CLOSE_COMMAND = _AppCommand(
-    head=frozenset({"close", "quit", "exit"}),
-    tail=("band karo", "band kar do", "bandh karo", "bandh kar do", "band kar", "bandh kar", "band karo"),
-)
-"""Words that ask for an application to be closed - the opposite of the above."""
-
-_FILLER_TOKENS = frozenset(
-    {"please", "pls", "kindly", "hey", "hi", "hello", "mj", "ok", "okay", "now", "just"}
-)
-"""Words that carry no intent, dropped before a message is read as a command.
-
-Closed class on purpose: this is a shape test, not a vocabulary of phrasings, so it does not need a new
-entry every time a user is polite in a new way - an unrecognised word simply keeps the message from
-looking like a bare command, which is the safe direction for a message that opens programs.
-"""
-
-_HEAD_PREAMBLES = (("can", "you"), ("could", "you"), ("would", "you"), ("will", "you"))
-"""Politeness a command can be wrapped in without ceasing to be one: "can you open word"."""
-
-_PUNCTUATION = ".,!?;:'\"`()[]{}<>*_-/\\"
-
-
-def _words(text: str) -> list[str]:
-    """The message as lower-case word tokens, punctuation removed."""
-    return text.lower().translate(str.maketrans({c: " " for c in _PUNCTUATION})).split()
-
-
-def _named_application(resolved_req: Any) -> tuple[str, frozenset[str]]:
-    """The application the user named, and every token any of its entities were spelled with.
-
-    Typed on purpose. `_first_entity` returns the first entity of *any* kind, so a message naming a
-    file handed the launcher a filename: "Open C:\\Users\\me\\gym-membership.txt" resolved an
-    application called "gym-membership.txt" and then failed to find it in the catalogue, and
-    "Downloads kholo" tried to launch a program called "Downloads". Only an APPLICATION entity can be
-    the object of an application command.
-
-    Both the canonical name and the matched text are collected, because they are not the same tokens.
-    "cmd" normalises to "Command Prompt", so comparing the message against the name alone would stop
-    `cmd` from counting as naming anything; and "google chrome" yields an entity for "chrome" and
-    another for "google chrome", so either spelling has to be recognised.
-    """
-    name = ""
-    spellings: set[str] = set()
-    for entity in getattr(resolved_req, "entities", None) or []:
-        if getattr(entity, "entity_type", None) != EntityType.APPLICATION:
-            continue
-        value = str(getattr(entity, "normalized_value", "") or "")
-        if value and not name:
-            name = value
-        for part in (value, getattr(entity, "source_text", "") or ""):
-            spellings.update(token for token in _words(str(part)) if token not in _FILLER_TOKENS)
-    return name, frozenset(spellings)
-
-
-def _ends_with_phrase(tokens: list[str], phrase: str) -> bool:
-    """Whether `tokens` end with `phrase` as whole words.
-
-    `"band karo" in "notepad band karo"` is the test this replaces, and it also fires on "notepad band
-    karona". Ending on the phrase is what makes a message the command rather than a mention of one.
-    """
-    words = phrase.split()
-    if len(tokens) < len(words):
-        return False
-    return tokens[-len(words) :] == words
-
-
-def _is_bare_application_name(text: str, spellings: frozenset[str]) -> bool:
-    """Whether the message is nothing but the application's name, politely.
-
-    "chrome", "cmd", "notepad please", "google chrome" - a message with no other content is a request
-    to open what it names, which is how this router has always treated it and what
-    `test_a_bare_app_name_still_launches` pins. "how many words are in this document" mentions an app
-    and asks something else; this is the whole difference between the two.
-    """
-    if not spellings:
-        return False
-    said = [token for token in _words(text) if token not in _FILLER_TOKENS]
-    return bool(said) and all(token in spellings for token in said)
-
-
-def _application_command(text: str, resolved_req: Any, command: _AppCommand) -> str:
-    """The application `text` commands, or "" when it only mentions one.
-
-    One predicate for the whole cascade, because the two ways this used to go wrong were two separate
-    substring tests - the verb anywhere in the sentence, and the alias anywhere in the sentence - and
-    each hid the other's failure:
-
-    * `any(verb in text.lower() ...)` read "refuse to **open** the csv" as a request to open something,
-      because "open" is a substring of the sentence rather than a word commanding its object.
-    * `target_capability == APPLICATION_CONTROL` is where every unmatched sentence ends up
-      (`resolve_system_target_capability` defaults to it), so a sentence that merely *mentions* Word,
-      Excel, Terminal or PowerShell tried to launch or close it. That is how "how many words are in
-      this document" became a request to launch Microsoft Word, and "how do I close a Terminal tab
-      permanently?" became a request to close the user's terminal.
-
-    So: the verb must be a whole word in command position - first for English ("open Word"), last for
-    the verb-final Hinglish forms ("chrome kholo") - and the object must be an APPLICATION entity. A
-    question, a filename and a quoted phrase are none of those things.
-    """
-    name, spellings = _named_application(resolved_req)
-    if not name:
-        return ""
-    tokens = _words(text)
-    if not tokens or not spellings:
-        return ""
-    if not any(token in spellings for token in tokens):
-        return ""
-
-    index = 0
-    while index < len(tokens) - 1 and tokens[index] in _FILLER_TOKENS:
-        index += 1
-    for preamble in _HEAD_PREAMBLES:
-        if tuple(tokens[index : index + len(preamble)]) == preamble:
-            index += len(preamble)
-            while index < len(tokens) - 1 and tokens[index] in _FILLER_TOKENS:
-                index += 1
-            break
-    if index < len(tokens) - 1 and tokens[index] in command.head:
-        return name
-
-    if any(_ends_with_phrase(tokens, phrase) for phrase in command.tail):
-        return name
-    return ""
 
 
 def _first_entity(resolved_req: Any, default: str = "") -> str:
@@ -1054,8 +910,13 @@ class AgentController:
         # 6. System Process Monitor (Phase 2.9)
         # A resource question about a named app ("chrome kitna ram use kar raha hai") is a
         # process lookup, not a system-wide overview and certainly not a launch.
+        #
+        # `RESOURCE_SUBJECT_WORDS` is the single copy of this vocabulary; `mj/reasoning/analyzer.py`
+        # asks the same question to decide whether the turn is a system action at all, and two
+        # hand-written lists of the same words is how the analyzer and this cascade come to disagree
+        # about which sentences are about a running process.
         app_resource_question = route.target_capability == TargetCapability.APPLICATION_CONTROL and any(
-            word in text.lower() for word in ("ram", "memory", "cpu", "usage", "use kar raha")
+            word in text.lower() for word in RESOURCE_SUBJECT_WORDS
         )
         if (
             "process" in text.lower()
