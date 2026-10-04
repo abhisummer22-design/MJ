@@ -18,6 +18,10 @@ in `test_document_clear_chat_isolation.py` pins that down rather than leaving it
 
 from __future__ import annotations
 
+import os
+import time
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +32,41 @@ from mj.documents.models import DocumentSearchOutcome
 from mj.documents.retrieval import DocumentRetriever
 
 logger = get_logger("mj.documents.turn")
+
+
+def _warn_about_unusable_roots(roots: Sequence[Path]) -> None:
+    """Say which configured roots cannot be read, without failing the turn over it.
+
+    A root that does not exist, is a file, or is a folder this process cannot list matches no
+    document, so retrieval simply returns less. Left silent that reads exactly like a corpus with
+    nothing worth citing in it - which is the answer a user has no way to tell from the one they
+    actually wanted. Logged once a minute at most, because a bad setting is bad on every message and
+    a line per keystroke would train the user to ignore the log.
+    """
+    global _last_unusable_root_warning
+
+    now = time.monotonic()
+    unusable: list[str] = []
+    for root in roots:
+        try:
+            readable = root.is_dir() and os.access(root, os.R_OK)
+        except OSError:
+            readable = False
+        if not readable:
+            unusable.append(str(root))
+    if not unusable or now - _last_unusable_root_warning < _UNUSABLE_ROOT_WARNING_SECONDS:
+        return
+    _last_unusable_root_warning = now
+    logger.warning(
+        "%d configured document root(s) cannot be read and contribute nothing: %s. "
+        "Check DOCUMENT_ROOTS; the other roots still work.",
+        len(unusable),
+        ", ".join(unusable),
+    )
+
+
+_last_unusable_root_warning = float("-inf")
+_UNUSABLE_ROOT_WARNING_SECONDS = 60.0
 
 
 async def run_turn_documents(
@@ -44,13 +83,19 @@ async def run_turn_documents(
     if not settings.DOCUMENT_RAG_ENABLED:
         return DocumentSearchOutcome("DOCUMENTS_DISABLED"), []
 
-    if not settings.document_root_paths:
+    roots = settings.document_root_paths
+    if not roots:
         # No roots configured means no corpus by definition. Said plainly, so an unconfigured MJ is
         # distinguishable from one whose index quietly stopped matching anything.
         return DocumentSearchOutcome("DOCUMENTS_NOT_CONFIGURED"), []
 
+    _warn_about_unusable_roots(roots)
+
     try:
-        retriever = DocumentRetriever(db)
+        # The roots are handed over rather than looked up here, so there is exactly one thing that
+        # decides what a turn may read: the retriever. This function asks whether RAG is on at all,
+        # and the retriever answers what is inside the boundary.
+        retriever = DocumentRetriever(db, root_paths=roots)
         passages = await retriever.retrieve(
             text,
             top_k=settings.DOCUMENT_TOP_K,

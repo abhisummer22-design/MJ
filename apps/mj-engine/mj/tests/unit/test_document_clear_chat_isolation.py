@@ -125,7 +125,7 @@ async def test_clearing_the_chat_leaves_the_document_index_and_memories_alone(ma
     # 6. And retrieval still works, with the same passage.
     async with manager.session() as db:
         after, again = await run_turn_documents(text=QUERY, db=db, settings=rag_settings(tmp_path))
-        passages = await DocumentRetriever(db).retrieve(QUERY, min_similarity=0.30)
+        passages = await DocumentRetriever(db, root_paths=None).retrieve(QUERY, min_similarity=0.30)
 
     assert after.status == before.status
     assert again == items, "the retrieved passages must be identical after clearing the chat"

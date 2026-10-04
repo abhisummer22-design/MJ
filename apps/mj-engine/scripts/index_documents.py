@@ -127,7 +127,12 @@ async def command_search(args: argparse.Namespace, settings: Settings) -> int:
     manager = await init_database(settings)
     try:
         async with manager.session() as db:
-            retriever = DocumentRetriever(db)
+            # The whole index, deliberately: this command is how a user finds out what they have
+            # indexed, and it is run from a terminal by the person who put it there. Chat-time
+            # retrieval is the path that has to state a boundary, and it does - see
+            # `DocumentRetriever`. Asking the whole index here is also how a passage under a root the
+            # setting no longer lists gets noticed, rather than disappearing.
+            retriever = DocumentRetriever(db, root_paths=None)
             if not await retriever.has_index():
                 print("The index is empty. Run `index` on a file or folder first.")
                 return 1

@@ -13,13 +13,44 @@ one writer; `init_db` already sets a 30 s busy timeout.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mj.persistence.models.document_chunk import DocumentChunkRecord, IndexedFile, utc_now
+
+
+def _source_path_prefixes(root_paths: Sequence[str | Path] | None) -> list[str]:
+    """Every path prefix a document inside one of `root_paths` must start with.
+
+    The trailing separator is what makes this correct rather than merely plausible: without it,
+    `C:\\Notes` is also a prefix of `C:\\Notes-archive\\anything.md`, so a sibling folder that shares a
+    name with a root would be pulled into scope. With it, a row matches only if the separator follows
+    the root, and `is_within_roots` decides the rest.
+
+    Both separators are emitted on Windows because `source_path` is `str(Path(...))` and is therefore
+    backslashed, but a row written by an older indexer or a path typed with forward slashes is not.
+    `autoescape=True` on the comparison is what keeps a folder called `my_notes` from being read as the
+    LIKE pattern `my_notes`, where `_` matches any character.
+    """
+    if not root_paths:
+        return []
+    separators = ("\\", "/") if os.name == "nt" else (os.sep,)
+    prefixes: list[str] = []
+    for root in root_paths:
+        text = str(root).rstrip("\\/")
+        if not text:
+            continue
+        for separator in separators:
+            candidate = text + separator
+            if candidate not in prefixes:
+                prefixes.append(candidate)
+    return prefixes
 
 
 class DocumentRepository:
@@ -141,15 +172,46 @@ class DocumentRepository:
         await self.db.flush()
         return records
 
-    async def all_chunks(self, *, root_path: str | None = None, limit: int | None = None) -> list[DocumentChunkRecord]:
-        """Every stored passage, optionally within one root.
+    async def all_chunks(
+        self,
+        *,
+        root_paths: Sequence[str | Path] | None = None,
+        root_path: str | None = None,
+        limit: int | None = None,
+    ) -> list[DocumentChunkRecord]:
+        """Stored passages, optionally narrowed to a set of roots.
 
         The whole corpus is scored in Python (see `mj.documents.retrieval`), so this is the hot read and
         it is deliberately a single query with no per-row round trip.
+
+        **`root_paths` narrows the candidates; it does not decide the boundary.** What it returns is a
+        *superset* of the passages inside those roots - the rows a `LIKE` on the canonical
+        `source_path` cannot rule out - and the caller decides which of them are actually inside.
+        A narrowing that could drop an in-scope row would be a second boundary to keep in step with
+        the first, which is how the boundary this replaces came to mean nothing; a narrowing that can
+        only ever return too much has no such failure mode.
+
+        It is a prefix on `source_path` and not on `root_path` because the stored root is not a reliable
+        stand-in for the configured one. `root_path` records the folder an index run walked, which is
+        the *parent* of a file the user named individually and whatever root was configured when the
+        file was first indexed. Narrow on it and a file indexed under `C:\\Notes` stays invisible the
+        day the user widens the setting to `C:\\`, with no misconfiguration anywhere to point at.
+        `source_path` is the document's own resolved path, so containment in a root is a fact about
+        the row rather than about how it was written.
         """
         stmt = select(DocumentChunkRecord).order_by(DocumentChunkRecord.source_path, DocumentChunkRecord.chunk_index)
         if root_path:
             stmt = stmt.where(DocumentChunkRecord.root_path == root_path)
+        prefixes = _source_path_prefixes(root_paths)
+        if prefixes:
+            stmt = stmt.where(
+                or_(
+                    *(
+                        DocumentChunkRecord.source_path.startswith(prefix, autoescape=True)
+                        for prefix in prefixes
+                    )
+                )
+            )
         if limit is not None:
             stmt = stmt.limit(limit)
         result = await self.db.execute(stmt)

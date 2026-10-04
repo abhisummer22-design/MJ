@@ -81,9 +81,15 @@ async def build_corpus(manager: DatabaseManager, root):
     return root
 
 
-async def retrieve(manager: DatabaseManager, query: str, **kwargs):
+async def retrieve(manager: DatabaseManager, query: str, *, root_paths=None, **kwargs):
+    """Rank passages from the whole index unless a test is specifically about scoping.
+
+    `root_paths=None` is said out loud because `DocumentRetriever` requires it: these tests are about
+    scoring and overlap, and the root boundary is pinned separately in
+    `test_document_root_boundary.py`.
+    """
     async with manager.session() as db:
-        return await DocumentRetriever(db).retrieve(query, **kwargs)
+        return await DocumentRetriever(db, root_paths=root_paths).retrieve(query, **kwargs)
 
 
 # ==========================================
@@ -164,8 +170,8 @@ async def test_raising_the_floor_only_ever_removes_passages(manager, tmp_path):
 async def test_an_empty_index_returns_nothing_without_scoring(manager):
     """The one query on the request path. An unindexed MJ must not scan a corpus to find it empty."""
     async with manager.session() as db:
-        assert await DocumentRetriever(db).has_index() is False
-        assert await DocumentRetriever(db).retrieve("anything at all", min_similarity=0.0) == []
+        assert await DocumentRetriever(db, root_paths=None).has_index() is False
+        assert await DocumentRetriever(db, root_paths=None).retrieve("anything at all", min_similarity=0.0) == []
 
 
 @pytest.mark.asyncio
@@ -362,10 +368,10 @@ async def test_retrieval_can_be_scoped_to_one_root(manager, tmp_path):
         await DocumentIndexService(db).index_paths([second], extensions=EXTENSIONS)
 
     async with manager.session() as db:
-        scoped = await DocumentRetriever(db, root_path=str(first.resolve())).retrieve(
+        scoped = await DocumentRetriever(db, root_paths=[first]).retrieve(
             QUERIES["wifi"], min_similarity=0.30
         )
-        everything = await DocumentRetriever(db).retrieve(QUERIES["wifi"], min_similarity=0.30)
+        everything = await DocumentRetriever(db, root_paths=None).retrieve(QUERIES["wifi"], min_similarity=0.30)
 
     assert {p.filename for p in scoped} == {"wifi.md"}
     assert {p.filename for p in everything} == {"wifi.md"}

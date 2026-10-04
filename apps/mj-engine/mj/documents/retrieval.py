@@ -45,6 +45,13 @@ boundary survives in one of them; two neighbours both matching would otherwise s
 twice. Overlap is measured on the recorded character spans, and identical text from two copies of the
 same file is dropped by content hash for the same reason.
 
+**A passage outside the configured roots is never returned, at any score.** `DOCUMENT_ROOTS` is the
+boundary on the read side, enforced in `DocumentRetriever.in_scope` with the same `is_within_roots`
+the indexer uses, and it is applied before the score rather than after it - a document the user did
+not point MJ at is not a candidate, so no threshold and no `top_k` can promote one. The repository
+narrows the query to the same roots, but only as a load-cost measure and only in the direction of
+returning too much.
+
 **No vector index, on purpose.** The corpus is scored in Python, as `MemoryService.search` already does,
 because SQLite here has no vector extension and adding one is a dependency the project does not have.
 The cost is linear in corpus size per query: a 384-float dot product is ~0.2 ms in pure Python, so
@@ -57,12 +64,15 @@ behind it.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mj.core.logging import get_logger
+from mj.documents.reader import is_within_roots, resolve_roots
 from mj.memory.embeddings import cosine_similarity, get_embedding_service
 from mj.memory.scorer import calculate_lexical_overlap
 from mj.persistence.repositories.document_repository import DocumentRepository
@@ -127,12 +137,47 @@ def overlaps(first: tuple[int, int], second: tuple[int, int]) -> bool:
 
 
 class DocumentRetriever:
-    """Ranks indexed passages against a query."""
+    """Ranks indexed passages against a query, within the roots the user configured.
 
-    def __init__(self, db: AsyncSession, *, root_path: str | None = None) -> None:
+    **The roots are a boundary, and this class is where it is enforced on the read side.** The
+    indexer has its own boundary (`walk_root` plus the containment re-check in
+    `DocumentIndexService._index_one`), so nothing outside a root has ever been *read off disk*
+    because of a retrieval. What was missing is the other direction: the index is a single table, a
+    file can be indexed individually from anywhere (`index <file>` makes the file its own root), and
+    the root a row was stored under is whatever was configured when it was written. Reading the whole
+    corpus therefore handed MJ passages from folders nobody had ever named - `DOCUMENT_ROOTS` was an
+    on/off switch wearing a boundary's clothes.
+
+    So `root_paths` is required rather than defaulted, because the boundary has to be written down at
+    the call site rather than omitted from it. `None` and `[]` mean different things and are kept
+    apart: `None` is "the whole index", which is what the CLI's `search` wants and what it must ask
+    for; `[]` is "bounded by nothing", so it retrieves nothing, and a setting that resolves to no roots
+    reads as "no documents" rather than as "all documents".
+    """
+
+    def __init__(self, db: AsyncSession, *, root_paths: Sequence[str | Path] | None) -> None:
         self.db = db
         self.repository = DocumentRepository(db)
-        self.root_path = root_path
+        # Resolved once, here, so containment is decided against the roots' real locations rather than
+        # against whatever spelling the setting happened to use. `resolve_roots` is the same function
+        # the indexer resolves with, which is what keeps the two sides of the boundary from meaning
+        # slightly different folders.
+        self.unbounded = root_paths is None
+        self.roots: list[Path] = resolve_roots(root_paths) if root_paths else []
+
+    def in_scope(self, source_path: str) -> bool:
+        """Whether a stored document may be shown at all.
+
+        One predicate, reused from the reader, is the whole of the read-side boundary. It is not a
+        second check bolted onto the query: `all_chunks` is given the same roots purely to avoid
+        loading rows this would throw away, and it is deliberately allowed to return rows outside the
+        roots - so the one thing that can say "not yours" is this, and there is only one such thing.
+        """
+        if self.unbounded:
+            return True
+        if not self.roots:
+            return False
+        return is_within_roots(Path(source_path), self.roots)
 
     async def has_index(self) -> bool:
         return await self.repository.has_any_files()
@@ -153,6 +198,10 @@ class DocumentRetriever:
         """
         if not query or not query.strip() or top_k <= 0:
             return []
+        if not self.unbounded and not self.roots:
+            # Bounded by nothing. Returning the whole corpus here would make a setting that names no
+            # usable root mean "read everything", which is the opposite of what it says.
+            return []
 
         # The one query on the request path: an unindexed MJ must not scan a corpus to find it empty.
         if not await self.has_index():
@@ -165,9 +214,11 @@ class DocumentRetriever:
             logger.warning("No query embedding; answering without document context for this turn")
             return []
 
-        candidates = await self.repository.all_chunks(root_path=self.root_path)
+        candidates = await self.repository.all_chunks(root_paths=self.roots)
         scored: list[tuple[float, Any]] = []
         for record in candidates:
+            if not self.in_scope(record.source_path):
+                continue
             if not record.embedding:
                 # Stored while the local model was unavailable. Lexical overlap alone is not a reason to
                 # put an untrusted document in front of the model, so this passage is simply not a

@@ -102,14 +102,14 @@ async def corpus(manager, tmp_path):
 
 async def retrieve(manager, query: str, **kwargs):
     async with manager.session() as db:
-        return await DocumentRetriever(db).retrieve(query, **kwargs)
+        return await DocumentRetriever(db, root_paths=None).retrieve(query, **kwargs)
 
 
 @pytest.mark.asyncio
 async def test_the_real_model_loads_offline(manager):
     """If this fails, every other test here is vacuous - a stub would silently make them pass."""
     async with manager.session() as db:
-        assert await DocumentRetriever(db).retrieve("anything") == []  # empty index, not an error
+        assert await DocumentRetriever(db, root_paths=None).retrieve("anything") == []  # empty index, not an error
 
     from mj.memory.embeddings import get_embedding_service
 
